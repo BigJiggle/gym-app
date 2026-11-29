@@ -17,6 +17,7 @@ import { findPrevSessionLog } from '../../utils/prevSessionLog'
 import { weeklySessionProgressFromLogs } from '../../utils/weeklySessionProgress'
 import { currentBodyweightKg, weeklyTrainingKcalBurned } from '../../utils/trainingBurn'
 import { computeExerciseTrend } from '../../utils/exerciseTrend'
+import { computeTrainingStreak } from '../../utils/trainingStreak'
 
 const DAY_NAMES = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const PHASE_COLOR: Record<string, string> = {
@@ -190,39 +191,13 @@ export default function Training() {
     return result
   }, [workoutHistory, trainingPlan?.sessions])
 
-  // Consecutive full weeks (Mon–Sun) where completed workouts >= sessionsPerWeek
-  const trainingStreak = useMemo(() => {
-    const totalSessions = trainingPlan?.sessions?.length ?? 0
-    if (totalSessions === 0 || workoutHistory.length === 0) return 0
-    const completedByWeek = new Map<string, Set<string>>()
-    for (const log of workoutHistory) {
-      if (log.status !== 'completed') continue
-      const d = new Date(log.date + 'T12:00:00')
-      const jsDay = d.getDay()
-      const daysFromMon = jsDay === 0 ? 6 : jsDay - 1
-      const mon = new Date(d)
-      mon.setDate(d.getDate() - daysFromMon)
-      const key = mon.toLocaleDateString('en-CA')
-      if (!completedByWeek.has(key)) completedByWeek.set(key, new Set())
-      completedByWeek.get(key)!.add(log.date)
-    }
-    const today = new Date()
-    const jsDay = today.getDay()
-    const daysFromMon = jsDay === 0 ? 6 : jsDay - 1
-    const checkMon = new Date(today)
-    checkMon.setDate(today.getDate() - daysFromMon)
-    let streak = 0
-    while (true) {
-      const key = checkMon.toLocaleDateString('en-CA')
-      if ((completedByWeek.get(key)?.size ?? 0) >= totalSessions) {
-        streak++
-        checkMon.setDate(checkMon.getDate() - 7)
-      } else {
-        break
-      }
-    }
-    return streak
-  }, [workoutHistory, trainingPlan?.sessions?.length])
+  // Consecutive full weeks (Mon–Sun) where completed workouts >= sessionsPerWeek.
+  // The in-progress current week never resets the streak before it is over — see
+  // computeTrainingStreak.
+  const trainingStreak = useMemo(
+    () => computeTrainingStreak(workoutHistory, trainingPlan?.sessions?.length ?? 0),
+    [workoutHistory, trainingPlan?.sessions?.length]
+  )
 
   const isImperial = settings.units === 'imperial'
 
