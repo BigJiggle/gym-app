@@ -1,5 +1,24 @@
 # Change Agent Report
 
+## Run: 2026-11-29 ([FIX] — area (f) shows/competition + date/week logic: fixed a real, reachable **diet data-loss / needless-churn bug** in the `shows:update` IPC handler (`electron/ipc/showHandlers.ts`). The diet plan is generated for the **PRIMARY** show's weeks-out (which drives phase + calorie deficit via `getPhaseAwareDeficit`), and the athlete can customize that single `diet_plans` row by swapping/reordering meals. `shows:update` regenerated the diet whenever **any** show's date changed (`if (dateChanged)`), doing a `DELETE FROM diet_plans + INSERT` via `regenerateDietForGoal`. So editing a **non-primary** show — e.g. correcting a *later* show's date in "My Shows" — while the nearest-upcoming/primary show (and thus weeks-out) stayed put still **wiped the athlete's meal customizations** and reshuffled the plan for no reason. `shows:delete` already guards this exact "no needless churn" case (it regenerates only when the DELETED show was primary — asserted by `showDeleteDiet.test.ts`); `shows:update` was the lone show-context path that didn't. **Fix:** capture `prevPrimaryDate = users.show_date` BEFORE the edit, re-read it after `syncPrimaryToNearest`, and regenerate only when the primary `show_date` actually **moved** (`newPrimaryDate && newPrimaryDate !== prevPrimaryDate`). This correctly still regenerates when the primary show's own date is edited OR when a non-primary edit promotes a different show to nearest (both change `users.show_date`), but skips the destructive regeneration when the primary is unchanged. Added `tests/unit/showUpdateDiet.test.ts` (2 tests, mirroring `showDeleteDiet.test.ts`'s harness): a non-primary date edit keeps the same `diet_plans.id` (row not DELETE+INSERT'd → customizations survive), and a primary date edit gets a fresh row with the new weeks-out. Rotated off 11-28 #2's (b); verified tsc/tests(580, +2)/build all PASS.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (all 12 done). So this was a bug hunt, not a backlog item.
+
+### STEP 1 — Baseline / regression guard (all GREEN before the fix)
+Clean `master` (up to date) + `npm ci` (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`):
+- `npx tsc --noEmit` → PASS · `npm test` → PASS (578 tests, 101 files) · `npx electron-vite build` → PASS
+
+### STEP 2 — Area audited: (f) shows/competition + date/week logic (rotating off 11-28 #2's (b))
+Deep-read the nutrition engine + Diet flows, check-in/Progress adaptive nutrition, the shared date/week utils (`utils/dates.ts`, `utils/weeklyRate.ts`, `utils/weeksTracked.ts`, `utils/targetWeight.ts`, `utils/refeed.ts`, `utils/water.ts`), `mealCompletionHandlers`, `checkinHandlers`/`checkinEngine`, `GroceryList`, `WeeklyMealView`, and the show handlers. Everything else traced was already hardened by prior runs. The one real, reachable defect was the `shows:update` over-regeneration above.
+
+### STEP 3–4 — Fix + verification (all PASS)
+- `electron/ipc/showHandlers.ts` — `shows:update` now gates diet regeneration on the primary `show_date` actually changing (prev vs post-sync), not on any edited show's date.
+- `tests/unit/showUpdateDiet.test.ts` — 2 new tests (non-primary edit = no churn; primary edit = regenerate).
+- `npx tsc --noEmit` → PASS · `npm test` → PASS (580 tests) · `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-11-28 #2 ([FIX] — audited area (b) training engine + workout/session flows (clean); fixed a real, reachable **user-input boundary bug** in the Education "Peak Week" **Carb Load Calculator** (`src/pages/Education/index.tsx`). The Bodyweight field is a free `<input type="number">` with no `min`, and the render guard was `carbWeight && !isNaN(parseFloat(carbWeight))`. A typed **negative** bodyweight (e.g. `-80`) is a non-empty truthy string that parses to a finite number, so it passed the guard and rendered **nonsensical negative carb targets** — "−640–−960g" total, "≈ −213–−320g per day" — on a figure a prep athlete peaking for a show actually relies on. A typed **`0`** slipped through too: `"0"` is a truthy string (only `""` is falsy), rendering a meaningless "0–0g". **Fix:** extracted the 8–12 g/kg three-day carb-load math into a pure, unit-testable helper `src/utils/carbLoad.ts` (`computeCarbLoad(rawWeight, isImperial)`) that returns `null` for any non-finite or non-positive bodyweight, and replaced the inline guard+IIFE with `const carbLoad = computeCarbLoad(carbWeight, isImperial); if (!carbLoad) return null`. Any positive weight behaves exactly as before (same imperial→kg conversion, same ×8/×12 and /3 rounding); only negative/zero/garbage now render nothing — identical to an empty field. Mirrors the codebase's established "extract inline math into a guarded util + test" pattern (computeAdherenceStreak, countLoggedMeals, clampSetCount, parseRepMidpoint). This was the exact lead the 11-28 #1 run flagged for a future run.)
 
 ### STEP 0 — Requested changes

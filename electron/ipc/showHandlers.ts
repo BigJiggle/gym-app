@@ -274,7 +274,16 @@ export function registerShowHandlers(ipcMain: IpcMain): void {
     const db = getDb()
     const show = db.prepare('SELECT * FROM shows WHERE id=?').get([showId]) as Record<string, unknown> | null
     if (!show) throw new Error('Show not found')
-    const dateChanged = data.show_date && data.show_date !== show.show_date
+    // The PRIMARY show_date drives the diet's weeks-out (phase + calorie deficit).
+    // Capture it BEFORE the edit so the diet is regenerated only when the edit
+    // actually MOVES the primary context — gating on a bare "this show's date
+    // changed" needlessly DELETE+INSERTs the diet_plan (discarding the athlete's
+    // meal swaps/reorders) when a NON-primary show (e.g. a later show's date) is
+    // edited but the nearest-upcoming show is unchanged. shows:delete already
+    // guards this exact "no needless churn" case via its is_primary check.
+    const prevPrimaryDate = (db
+      .prepare('SELECT show_date FROM users WHERE id=?')
+      .get([show.user_id as number]) as { show_date: string | null } | undefined)?.show_date ?? null
     db.prepare('UPDATE shows SET name=?, show_date=?, division=?, federation=?, notes=? WHERE id=?').run([
       (data.name as string | undefined) ?? (show.name as string),
       (data.show_date as string | undefined) ?? (show.show_date as string),
@@ -285,13 +294,16 @@ export function registerShowHandlers(ipcMain: IpcMain): void {
     ])
     syncPrimaryToNearest(db, show.user_id as number)
 
-    // Immediately recalculate diet if the show date changed
-    if (dateChanged) {
-      const user = db.prepare('SELECT * FROM users WHERE id=?').get([show.user_id as number]) as Record<string, unknown> | null
-      if (user?.show_date) {
-        const weeksOut = computeWeeksOut(user.show_date as string)
-        regenerateDietForGoal(db, show.user_id as number, user.goal as string, weeksOut)
-      }
+    // Regenerate the diet only when the edit changed the PRIMARY show_date — the
+    // value weeks-out (and thus phase/calories) is derived from. A date edit to a
+    // non-primary show that leaves the nearest upcoming show unchanged keeps the
+    // same diet context, so skip the regeneration that would otherwise discard the
+    // user's meal customizations.
+    const user = db.prepare('SELECT * FROM users WHERE id=?').get([show.user_id as number]) as Record<string, unknown> | null
+    const newPrimaryDate = (user?.show_date as string | null) ?? null
+    if (newPrimaryDate && newPrimaryDate !== prevPrimaryDate) {
+      const weeksOut = computeWeeksOut(newPrimaryDate)
+      regenerateDietForGoal(db, show.user_id as number, user!.goal as string, weeksOut)
     }
 
     return db.prepare('SELECT * FROM shows WHERE user_id=? ORDER BY show_date ASC').all([show.user_id as number])
