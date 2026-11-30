@@ -22,6 +22,7 @@ import { cardioMinutesOn, nextCardioLog } from '../../utils/cardio'
 import { foodLabelToExclusionId } from '../../utils/foodId'
 import { applyRefeedToMeals } from '../../utils/refeed'
 import { countLoggedMeals } from '../../utils/mealCompletions'
+import { computeMealAdherenceStreak } from '../../utils/mealAdherenceStreak'
 import type { Meal, MealCompletion } from '../../types'
 
 type DietTab = 'plan' | 'weekly' | 'grocery'
@@ -395,27 +396,11 @@ export default function Diet() {
 
   // Consecutive days where every scheduled meal was logged.
   // Counts backwards from today; today counts only if all meals are done.
-  const mealAdherenceStreak = (() => {
-    if (!dietPlan?.meals?.length) return 0
-    const required = dietPlan.meals.length
-    let streak = 0
-    const base = new Date()
-    for (let i = 0; i <= 30; i++) {
-      const d = new Date(base)
-      d.setDate(base.getDate() - i)
-      const ds = localDateStr(d)
-      // Count only completions mapping to a current meal, so a past day whose
-      // orphaned (now-removed-index) completions push the raw count to `required`
-      // can't be miscredited as a fully-logged day after a meal-count reduction.
-      const logged = countLoggedMeals(streakCompletions, ds, required)
-      if (logged >= required) {
-        streak++
-      } else {
-        break
-      }
-    }
-    return streak
-  })()
+  // Counts today toward the streak only once it is ALREADY complete; while today
+  // is still in progress it is skipped (not a break) so an unfinished current day
+  // can't reset a multi-day streak to 0 — matching the dashboard streak
+  // (counts back from yesterday) and the training streak. See computeMealAdherenceStreak.
+  const mealAdherenceStreak = computeMealAdherenceStreak(streakCompletions, dietPlan?.meals?.length ?? 0)
 
   const filteredForExclude = FOODS.filter((f) =>
     f.name.toLowerCase().includes(prefsExcludeSearch.toLowerCase())
