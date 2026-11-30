@@ -1,6 +1,6 @@
 import { IpcMain } from 'electron'
 import { getDb, namedParams } from '../database/db'
-import { generateTrainingPlan, getExerciseLibraryForUI, determinePhase, normalizeExercises } from '../services/trainingEngine'
+import { generateTrainingPlan, getExerciseLibraryForUI, determinePhase, normalizeExercises, clampWeeksTotal, computeWeeksTotal } from '../services/trainingEngine'
 import { generateNutritionPlan, buildMealsPublic, previewGoalCalories, clampWeightKg, clampMealCount, sanitizeCalorieTarget, sanitizeMacroGrams, normalizeMeals, MIN_CALORIE_TARGET } from '../services/nutritionEngine'
 import { generateDietWithClaude, generateWorkoutWithClaude, refineDietPlan, refineWorkoutWithClaude, processAIRequest, refineWorkoutForSafety } from '../services/claudeService'
 import { regenerateDietForGoal, persistProfileShowDate, persistProfileDivision } from './showHandlers'
@@ -74,7 +74,7 @@ export function registerPlanHandlers(ipcMain: IpcMain): void {
         }
         const planResult = db.prepare(
           `INSERT INTO training_plans (user_id, name, weeks_total, phase, generated_at_weeks_out) VALUES (?, ?, ?, ?, ?)`
-        ).run([userId, cw.name ?? 'AI Training Plan', cw.weeks_total ?? 12, cw.phase ?? 'hypertrophy', input.weeks_out ?? null])
+        ).run([userId, cw.name ?? 'AI Training Plan', clampWeeksTotal(cw.weeks_total, computeWeeksTotal(input.weeks_out)), cw.phase ?? 'hypertrophy', input.weeks_out ?? null])
         const planId = planResult.lastInsertRowid
         const insertSession = db.prepare(
           `INSERT INTO training_sessions (plan_id, week_number, day_of_week, session_name, exercises) VALUES (?, ?, ?, ?, ?)`
@@ -423,7 +423,7 @@ export function registerPlanHandlers(ipcMain: IpcMain): void {
       let finalSessions: { day_of_week: number; session_name: string; exercises: unknown[] }[] | null = null
       let planName = ''
       let planPhase = currentPhase
-      let planWeeksTotal = weeksOut !== undefined ? Math.min(weeksOut, 16) : 12
+      let planWeeksTotal = computeWeeksTotal(weeksOut)
 
       if (claudeKey) {
         try {
@@ -440,7 +440,7 @@ export function registerPlanHandlers(ipcMain: IpcMain): void {
             finalSessions = validSessions
             planName = claudeResult.name ?? `${currentPhase.charAt(0).toUpperCase() + currentPhase.slice(1)} Training`
             planPhase = claudeResult.phase ?? currentPhase
-            planWeeksTotal = claudeResult.weeks_total ?? planWeeksTotal
+            planWeeksTotal = clampWeeksTotal(claudeResult.weeks_total, planWeeksTotal)
 
             // Safety refinement pass — runs if user has ANY recovery/injury notes
             if (freshUser.recovery_notes) {
@@ -934,7 +934,7 @@ Ensure every exercise respects the constraints above while maintaining phase-app
         const valid = cwRaw?.sessions?.filter((s: any) => Array.isArray(s?.exercises) && s.exercises.length > 0)
         if (valid?.length >= 2) {
           sessionsToSave = valid
-          planMeta = { name: cwRaw.name ?? 'AI Training Plan', weeks_total: cwRaw.weeks_total ?? 12, phase: cwRaw.phase ?? 'hypertrophy' }
+          planMeta = { name: cwRaw.name ?? 'AI Training Plan', weeks_total: clampWeeksTotal(cwRaw.weeks_total, computeWeeksTotal(weeksOut)), phase: cwRaw.phase ?? 'hypertrophy' }
         }
       } catch { /* fall through to rule-based */ }
 

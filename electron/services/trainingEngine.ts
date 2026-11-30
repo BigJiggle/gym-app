@@ -270,6 +270,40 @@ export function determinePhase(weeksOut: number | undefined, goal: string): 'hyp
   return 'deload'
 }
 
+// The stored `training_plans.weeks_total` drives the Training tab's "Duration"
+// card (rendered verbatim as "{weeks_total} weeks") and the show-day prep-%
+// readout (`prepPct = weeksDone / weeks_total`). The rule-based engine always
+// produces a sane value here (see WEEKS_TOTAL_MAX / default below), but the
+// Claude training paths — plan:generateTraining, plan:startupRefresh and
+// plan:applyAIRequest's refine — store `claudeResult.weeks_total` VERBATIM with
+// only a `?? <fallback>` null-guard. Untrusted model output can be 0, negative,
+// fractional, enormous, or a non-number (NaN / Infinity / string), any of which
+// then shows as e.g. "52 weeks" / "0 weeks" on the Duration card and skews
+// prepPct — a DB↔UI desync on the app's single most important prep metric, the
+// exact corruption the TrainingInput.force_deload comment was added to prevent
+// on the rule-based side. These helpers keep every weeks_total write inside the
+// same bounds, mirroring the codebase's established "validate untrusted model
+// numeric output" pattern (normalizeMeals, the maxSetsOverride clamp,
+// sanitizeReps/sanitizeWeightKg).
+export const WEEKS_TOTAL_MAX = 16
+export const WEEKS_TOTAL_DEFAULT = 12
+
+// The engine's own weeks_total: Math.min(weeks_out, 16) for a dated prep, else a
+// 12-week default. Also serves as the authoritative fallback when an AI plan's
+// weeks_total is missing or unusable.
+export function computeWeeksTotal(weeksOut: number | undefined): number {
+  return weeksOut ? Math.min(weeksOut, WEEKS_TOTAL_MAX) : WEEKS_TOTAL_DEFAULT
+}
+
+// Coerce an untrusted weeks_total (e.g. Claude output) into a positive integer in
+// [1, WEEKS_TOTAL_MAX]. A non-finite / non-positive value falls back to the
+// caller's sane computed value (computeWeeksTotal) instead of poisoning the plan.
+export function clampWeeksTotal(raw: unknown, fallback: number): number {
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n <= 0) return fallback
+  return Math.max(1, Math.min(WEEKS_TOTAL_MAX, Math.round(n)))
+}
+
 function getRepRange(phase: string, isCompound: boolean): string {
   if (phase === 'hypertrophy') return isCompound ? '8-12' : '12-15'
   if (phase === 'strength') return isCompound ? '4-6' : '8-12'
@@ -547,7 +581,7 @@ export function generateTrainingPlan(input: TrainingInput): TrainingPlan {
   const rawFreq = Math.round(Number(input.training_frequency))
   const freq = Number.isFinite(rawFreq) ? Math.min(6, Math.max(2, rawFreq)) : 4
   const phase = input.force_deload ? 'deload' : determinePhase(input.weeks_out, input.goal)
-  const weeksTotal = input.weeks_out ? Math.min(input.weeks_out, 16) : 12
+  const weeksTotal = computeWeeksTotal(input.weeks_out)
   const pref = input.split_preference ?? 'auto'
   // Guard against a non-positive / non-finite exercises-per-session. A hand-typed
   // 0 slips past the Settings input's min={3} (HTML min never blocks typed values)
