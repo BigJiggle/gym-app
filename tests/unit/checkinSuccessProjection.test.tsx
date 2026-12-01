@@ -7,8 +7,18 @@ import { usePlanStore } from '../../src/store/planStore'
 import { useSettingsStore } from '../../src/store/settingsStore'
 import CheckIn from '../../src/pages/CheckIn'
 
-// A show far enough out that weeksToShow > 0.
-const SHOW_DATE = '2026-12-01'
+// A show far enough out that weeksToShow > 0. Must be computed relative to the
+// current clock, not hardcoded: the Show Day Projection block only renders while
+// `weeksToShow > 0` (CheckIn index.tsx), so a fixed calendar date eventually
+// becomes "today"/past as real time advances and silently stops the block from
+// rendering — exactly the date-boundary time-bomb this suite is meant to exercise.
+function isoDaysFromNow(days: number): string {
+  const d = new Date()
+  d.setHours(12, 0, 0, 0)
+  d.setDate(d.getDate() + days)
+  return d.toLocaleDateString('en-CA')
+}
+const SHOW_DATE = isoDaysFromNow(84) // ~12 weeks out, always in the future
 
 function isoDaysAgo(days: number): string {
   const d = new Date('2026-08-01T12:00:00')

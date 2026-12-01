@@ -1,5 +1,28 @@
 # Change Agent Report
 
+## Run: 2026-12-01 #2 ([FIX] — STEP 1 regression guard caught a failing test: a **date-boundary time-bomb** in `tests/unit/checkinSuccessProjection.test.tsx`. The suite hardcoded `SHOW_DATE = '2026-12-01'`, chosen when written as a show "far enough out that weeksToShow > 0". The CheckIn success-state **Show Day Projection** block only renders while `weeksToShow = (show_date − Date.now()) > 0` and returns `null` otherwise (`src/pages/CheckIn/index.tsx:768-769` — correct app behavior: you can't project to a show that is today or in the past). As real time advanced to **today, 2026-12-01**, that hardcoded date became "now"/past, so `weeksToShow <= 0`, the projection block stopped rendering, and the test's `getByText(/Show Day Projection/i)` threw — breaking `npm test` (1 failed / 601 passed) and blocking the regression guard for all future runs. This is exactly the timezone/date-boundary SCOPE class this routine hunts, surfacing here as a self-inflicted stale-fixture failure. **Fix:** compute the show date relative to the current clock instead of hardcoding it — new `isoDaysFromNow(84)` helper (noon-anchored, `en-CA` format to match the app's `show_date + 'T12:00:00'` parsing) yields a date ~12 weeks in the future on every run, so `weeksToShow` stays positive forever. No app code changed (the guard at :769 is correct); the two prior check-ins (`isoDaysAgo` off a fixed base) stay self-consistent for `computeWeeklyWeightRate`, which has no "now" dependency, so the rate/projection math and the test's two text assertions are unchanged. Verified the fixed test passes in isolation, then tsc / tests (602) / build all PASS. Left the other date-referencing tests alone — the full suite is green, so none of them are at a boundary today; they already use relative `Date.now()`/`new Date()` or non-boundary fixtures.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (all done). So this was a regression-guard fix, not a backlog item.
+
+### STEP 1 — Baseline / regression guard
+Clean `master` (up to date) + `npm ci` (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`):
+- `npx tsc --noEmit` → PASS · `npx electron-vite build` → PASS
+- `npm test` → **1 FAILED / 601 passed** → `checkinSuccessProjection.test.tsx` (the time-bomb above). Fixing it was this run's work.
+
+### STEP 2 — Area: regression guard (STEP 1 override)
+A STEP 1 failure takes precedence over the bug-hunt rotation (the prior run, 2026-12-01 #1, was an audit of area (c) with no code change). Root-caused the failing test to a stale hardcoded future date that the real clock caught up to — a date-boundary defect in area (f)'s date/week territory, manifesting in the check-in success surface.
+
+### STEP 3 — Fix
+- `tests/unit/checkinSuccessProjection.test.tsx` — replaced `const SHOW_DATE = '2026-12-01'` with `isoDaysFromNow(84)` (relative future date); added a comment explaining the boundary so it isn't re-hardcoded. No production code touched.
+
+### STEP 4 — Verify (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (602 tests, 105 files — was 1-failing, now all green)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-01 ([AUDIT] — area (c) check-in + Progress + adaptive nutrition (rotated off 11-30 #2's (b)): deep-audited the entire area and found **no real, reachable defect**. Did NOT fabricate a fix. The area is already hardened to the point that every SCOPE error path I traced is guarded, and it carries a large dedicated test suite (30+ engine branch tests plus checkinSchedule / weeklyRate / weightClamp / adjustmentsParse / update-renumber / update-duplicate / update-null-date / update-previous-by-date / submit-bad-meals / success-projection / show-countdown tests). One borderline architectural inconsistency was noted as a lead (not fixed — see below): editing the latest check-in via the locked-screen Edit form recomputes `adjustments` for display but, by the codebase's deliberate design, does NOT re-apply the delta to the diet plan (submit applies; update/submitMissed intentionally do not). The displayed feedback can then describe a delta that differs from the one actually baked into `diet_plans.calories_target`. This is NOT a clean minimal fix — the plan stores only the post-adjustment target, not the pre-adjustment base, so the old delta can't be safely reverted/re-applied, and the existing update tests assert the recompute-for-display behavior is intended. Left as a documented lead rather than a risky partial fix.)
 
 ### STEP 0 — Requested changes
