@@ -33,6 +33,25 @@ function genId(): string {
   return c?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
+// A single cardio session is bounded to 1–180 minutes — the per-session cap
+// cardio.ts documents ("each up to 180 min") and the CardioWidget input's own
+// max={180}. HTML min/max never block a typed/pasted value and the widget's
+// save() only guards `mins > 0`, so a fat-fingered extreme (e.g. "99999" — an
+// extra digit on "180") reached addEntry/updateEntry unclamped: the dashboard
+// CardioWidget then STRING-sums it into "· 99999 min this week" (its
+// reduce((s,e)=>s+e.minutes,0)) and the week count is garbage. Clamp at the
+// write + load seams so every entry point agrees — the cardio counterpart of the
+// workout reps/weight MAX_* clamp and the daily weigh-in 30–300 clamp. Returns a
+// whole-minute value in [1,180], or null when the input is non-finite or
+// non-positive (an unusable "session" — dropped on load, a no-op on write), so a
+// corrupt/hand-edited negative can't be summed into the dashboard total either.
+export const CARDIO_MAX_MINUTES = 180
+export function clampCardioMinutes(value: unknown): number | null {
+  const n = Math.round(Number(value))
+  if (!Number.isFinite(n) || n < 1) return null
+  return Math.min(CARDIO_MAX_MINUTES, n)
+}
+
 // Sanitize+migrate a raw parsed array into well-formed CardioEntry rows.
 //
 // cardio_log is shared across screens and user-editable, so — like every other
@@ -54,8 +73,8 @@ function sanitizeEntries(raw: unknown[]): { entries: CardioEntry[]; changed: boo
     if (!e || typeof e !== 'object') { changed = true; continue }
     const row = e as Record<string, unknown>
     if (typeof row.date !== 'string') { changed = true; continue }
-    const minutes = Number(row.minutes)
-    if (!Number.isFinite(minutes)) { changed = true; continue }
+    const minutes = clampCardioMinutes(row.minutes)
+    if (minutes === null) { changed = true; continue }
     const id = typeof row.id === 'string' ? row.id : genId()
     const type = typeof row.type === 'string' ? row.type : 'Other'
     if (id !== row.id || type !== row.type || minutes !== row.minutes) changed = true
@@ -93,14 +112,18 @@ export const useCardioStore = create<CardioStore>((set) => ({
 
   addEntry: (type, minutes) =>
     set((s) => {
-      const next = [...s.cardioLog, { id: genId(), date: today(), type, minutes }]
+      const mins = clampCardioMinutes(minutes)
+      if (mins === null) return s
+      const next = [...s.cardioLog, { id: genId(), date: today(), type, minutes: mins }]
       persist(next)
       return { cardioLog: next }
     }),
 
   updateEntry: (id, type, minutes) =>
     set((s) => {
-      const next = s.cardioLog.map((e) => (e.id === id ? { ...e, type, minutes } : e))
+      const mins = clampCardioMinutes(minutes)
+      if (mins === null) return s
+      const next = s.cardioLog.map((e) => (e.id === id ? { ...e, type, minutes: mins } : e))
       persist(next)
       return { cardioLog: next }
     }),
