@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { nextWaterMl } from '../../src/utils/water'
+import { nextWaterMl, displayWaterMl } from '../../src/utils/water'
 
 // Regression guard for the Diet-page water tracker silently corrupting the ml value
 // the Dashboard widget logs into the shared `water_ml_<date>` localStorage key.
@@ -38,5 +38,30 @@ describe('nextWaterMl — preserves the Dashboard ml amount through the Diet gla
     expect(nextWaterMl(750, 1)).toBe(1000)
     expect(nextWaterMl(750, -1)).toBe(500)
     expect(nextWaterMl(0, 1)).toBe(250)
+  })
+})
+
+// The ml LABEL on the Diet tracker used to read `glasses * 250`, so a Dashboard oz
+// entry (237/355/473/946 ml) displayed a wrong, quantized ml that disagreed with
+// both storage and the Dashboard. displayWaterMl returns the exact stored ml.
+describe('displayWaterMl — shows the true stored ml, not a glass-rounded value', () => {
+  it('returns a non-250 Dashboard oz entry verbatim (237 → 237, NOT 250)', () => {
+    expect(displayWaterMl(237)).toBe(237)
+    expect(displayWaterMl(355)).toBe(355)
+    expect(displayWaterMl(473)).toBe(473)
+    expect(displayWaterMl(946)).toBe(946)
+  })
+
+  it('leaves exact 250-multiples unchanged (matches the old display for pure-Diet use)', () => {
+    expect(displayWaterMl(0)).toBe(0)
+    expect(displayWaterMl(250)).toBe(250)
+    expect(displayWaterMl(1000)).toBe(1000)
+  })
+
+  it('treats a corrupted / non-finite / negative stored value as 0', () => {
+    expect(displayWaterMl(NaN)).toBe(0)
+    expect(displayWaterMl(Number('not-a-number'))).toBe(0)
+    expect(displayWaterMl(-100)).toBe(0)
+    expect(displayWaterMl(Infinity)).toBe(0)
   })
 })

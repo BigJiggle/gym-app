@@ -23,3 +23,13 @@ export function nextWaterMl(
   const next = base + deltaGlasses * mlPerGlass
   return Math.max(0, Math.min(maxGlasses * mlPerGlass, next))
 }
+
+// The exact ml to DISPLAY next to the Diet tracker's whole-glass count. The ml
+// label used to be derived as `glasses * 250`, which quantizes away any sub-250ml
+// value the Dashboard logged (its oz quick-adds persist 237/355/473/946 ml): an
+// 8 oz (237 ml) entry then rendered as "1 glass · 250ml" — a value that disagrees
+// with both storage and the Dashboard's own readout. Show the TRUE stored ml
+// instead. A non-finite / negative (corrupted / hand-edited) value reads as 0.
+export function displayWaterMl(storedMl: number): number {
+  return Number.isFinite(storedMl) && storedMl > 0 ? storedMl : 0
+}

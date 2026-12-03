@@ -17,7 +17,7 @@ import TabWidgetZone from '../../components/widgets/TabWidgetZone'
 import { NUTRITION_WIDGET_META, nutritionWidgetStore } from '../../components/widgets/tabWidgets'
 import { FOODS } from '../../data/foods'
 import { localDateStr } from '../../utils/dates'
-import { nextWaterMl } from '../../utils/water'
+import { nextWaterMl, displayWaterMl } from '../../utils/water'
 import { cardioMinutesOn, nextCardioLog } from '../../utils/cardio'
 import { foodLabelToExclusionId } from '../../utils/foodId'
 import { applyRefeedToMeals } from '../../utils/refeed'
@@ -81,6 +81,13 @@ export default function Diet() {
     const ml = parseInt(localStorage.getItem(`water_ml_${localDateStr()}`) ?? '0', 10)
     return Math.round((isNaN(ml) ? 0 : ml) / ML_PER_GLASS)
   })
+  // The TRUE stored ml (shared with the Dashboard, which logs non-250 multiples via
+  // its oz quick-adds). Tracked separately from the rounded glass count so the ml
+  // label reflects what is actually stored instead of `glasses * 250`.
+  const [waterMl, setWaterMl] = useState<number>(() => {
+    const ml = parseInt(localStorage.getItem(`water_ml_${localDateStr()}`) ?? '0', 10)
+    return displayWaterMl(isNaN(ml) ? 0 : ml)
+  })
   const [waterTarget, setWaterTarget] = useState<number>(() => {
     const ml = parseInt(localStorage.getItem('water_target_ml') ?? '3000', 10)
     const glasses = Math.round((isNaN(ml) ? 3000 : ml) / ML_PER_GLASS)
@@ -110,6 +117,7 @@ export default function Diet() {
     const updatedMl = nextWaterMl(stored, delta, ML_PER_GLASS, 20)
     localStorage.setItem(`water_ml_${todayStr}`, String(updatedMl))
     setWaterGlasses(Math.round(updatedMl / ML_PER_GLASS))
+    setWaterMl(updatedMl)
   }
 
   function cycleWaterTarget() {
@@ -603,7 +611,6 @@ export default function Diet() {
               /* Water Intake Tracker */
               water: totalMeals > 0 && (() => {
             const waterPct = Math.min(100, Math.round((waterGlasses / waterTarget) * 100))
-            const waterMl = waterGlasses * 250
             const done = waterGlasses >= waterTarget
             return (
               <div className={`bg-gray-900 border rounded-xl p-4 ${done ? 'border-cyan-800/50' : 'border-gray-800'}`}>

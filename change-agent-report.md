@@ -1,5 +1,83 @@
 # Change Agent Report
 
+## Run: 2026-12-03 #2 ([FIX] — area (a) nutrition engine + Diet flows)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (all 13 done).
+So this was a bug hunt, not a backlog item.
+
+### STEP 1 — Regression guard (all GREEN before the fix)
+Clean `master` pull (up to date) + `npm ci` (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`):
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (614 tests, 107 files)
+- `npx electron-vite build` → PASS
+
+No regression to fix — proceeded to the bug hunt.
+
+### STEP 2 — Bug hunt (area (a) Diet flows, rotating off 12-03 #1's (d) / 12-02's (e))
+Picked area (a) as the least-recently audited (last touched 11-30 morning). The
+12-02 run's own "Leads for future runs" flagged a strong, verified-reachable
+candidate on this surface — a **DB↔UI desync** in the Diet "Water Intake" widget —
+so I confirmed and fixed it.
+
+**Real, reachable bug — the Diet water tracker displayed an ml value that did not
+match what was stored.** The Diet "Water Intake" widget shows a whole-glass tap-UI
+count next to the exact ml. It shares the `water_ml_<date>` localStorage key with
+the Dashboard water widget (`useWaterLog`), whose imperial **oz quick-adds persist
+non-250 multiples** (237 / 355 / 473 / 946 ml for 8/12/16/32 oz — confirmed in
+`src/components/widgets/WaterWidget.tsx:20`). The Diet page computed the ml label as
+`const waterMl = waterGlasses * 250` (`src/pages/Diet/index.tsx:606`), where
+`waterGlasses = Math.round(storedMl / 250)`. So after a Dashboard "8oz" add (237 ml
+stored), the Diet widget rendered **"1 glass · 250ml"** while the Dashboard — and
+storage itself — showed **237 ml**: a visible "displayed value ≠ stored value"
+desync on *every* total that isn't a 250-multiple (the `waterPct` bar is derived
+from the rounded glasses too).
+
+This is the **display** counterpart of the already-fixed `nextWaterMl` *write*-path
+bug (`src/utils/water.ts`, documented there + in `waterLog.test.ts`): a prior run
+stopped the Diet `+/-` from *destroying* the Dashboard's sub-250 ml, but the ml it
+*showed* was still the quantized `glasses * 250`, not the preserved true value.
+
+### STEP 3 — Fix (minimum, at the display seam)
+- `src/utils/water.ts` — added pure `displayWaterMl(storedMl)`: returns the exact
+  stored ml (non-finite / ≤0 corrupted value → 0). The single source of truth for
+  the ml label.
+- `src/pages/Diet/index.tsx` — added a `waterMl` state initialized from the TRUE
+  stored ml via `displayWaterMl` (tracked alongside the rounded `waterGlasses` the
+  tap UI needs), set it in `updateWater` from the already-clamped `updatedMl`
+  (`nextWaterMl` result), and **removed** the lying `const waterMl = waterGlasses *
+  250` from the render so the `· {ml}ml` label reads the real stored amount. The
+  glass dots / glass count (inherently rounded for the tap UI) are unchanged; only
+  the ml label is now truthful. Legit pure-Diet use (250-multiples) is unaffected.
+
+### Files changed
+- `src/utils/water.ts` — new `displayWaterMl` helper.
+- `src/pages/Diet/index.tsx` — `waterMl` state + truthful ml label (import updated).
+- `tests/unit/waterLog.test.ts` — +3 `displayWaterMl` tests (237/355/473/946
+  verbatim; 250-multiple passthrough; NaN/negative/Infinity → 0).
+- `tests/unit/dietWaterDisplay.test.tsx` — new jsdom component regression test:
+  with `water_ml_<today>=237` the Diet page shows "237ml" and NOT "250ml".
+  Verified it FAILS against the old `glasses * 250` render before the fix.
+- `change-agent-report.md` — this entry.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (618 tests, +4 new)
+- `npx electron-vite build` → PASS
+
+### Leads for future runs (NOT fixed — one fix per run; confirm before acting)
+- **(area e/b — partly semantic)** Dashboard "This Week's Volume"
+  (`TrainingVolumeWidget.tsx:20-22,56`) counts raw completed logs, not unique
+  training days, so the Training tab's "↺ Redo" (a 2nd same-day log) can render
+  "4/3 sessions" (>100%) while sibling widgets cap at scheduled days. Confirm the
+  intended denominator (logs vs scheduled days) before changing — may be a label
+  choice. (Carried over from 12-02; still unaddressed.)
+- **(defensive)** `WorkoutSession.tsx:522` progress bar divides by
+  `session.exercises.length` with no `>0` guard — no reachable empty-session path
+  found (SessionEditor blocks saving empty), so defensive-only.
+
+---
+
 ## Run: 2026-12-03 ([FIX] — area (d) onboarding + Settings + reset + data lifecycle)
 
 ### STEP 0 — Requested changes
