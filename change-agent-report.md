@@ -1,5 +1,67 @@
 # Change Agent Report
 
+## Run: 2026-12-03 ([FIX] — area (d) onboarding + Settings + reset + data lifecycle)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (all 13 done). So
+this was a bug hunt, not a backlog item.
+
+### STEP 1 — Regression guard
+Clean pull of `master`, `npm ci` with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (608 tests, 106 files)
+- `npx electron-vite build` → PASS
+
+No regressions to fix.
+
+### STEP 2 — Bug hunt (area (d), rotating off 12-02's (e))
+Audited the onboarding + Settings + reset/data-lifecycle surface: `settingsHandlers`,
+`userHandlers` + `userSanitize` (profile clamps), `resetData` (reset + weigh-in merge),
+`checkinSchedule`/`checkinHandlers`, `mealCompletionHandlers` (orphan purge — verified
+`plan.meal_count === meals.length` incl. snacks, so no snack over-purge), DB
+`schema`/`db.ts` migrations, `units`/`water` (kg/lb + ml/oz edges), `showHandlers`
+(show/division/date derivation), the Onboarding wizard + Settings profile/"My Shows"
+forms, and the Progress page math. All heavily hardened by prior runs and clean.
+
+**Real, reachable bug found — posing-practice streak reset by in-progress "today".**
+The Education → Posing Guide tab shows a "🔥 N-day streak" computed inline
+(`src/pages/Education/index.tsx`, both the `poseStreak` `useState` initializer and
+the `togglePosedToday` recalc). Both loops started the consecutive-day count at
+**today** (`for (let i = 0; …)`), breaking on the very first iteration whenever today
+had not yet been logged. So an athlete who posed every day for the last N days saw
+their streak collapse to **0** every morning until they logged again that day.
+
+This is the EXACT "don't let the in-progress period reset the streak" bug the
+codebase already fixed and documented in `computeTrainingStreak` (skips the
+in-progress current week) and `computeAdherenceStreak` (counts back from yesterday) —
+both comments explicitly call this pattern a "demoralising, incorrect display." The
+posing streak was the one surface still counting raw from today.
+
+### STEP 3 — Fix
+Extracted the streak math into a tested util `src/utils/posingStreak.ts`
+(`computePosingStreak(dates, from?)`), matching the established convention: today
+counts only once it is actually logged; while it is not, today is **skipped (not a
+break)** and counting continues into the fully-elapsed prior days (a gap on a past
+day still ends the streak). Dates compared as local `YYYY-MM-DD` (localDateStr) for
+timezone stability. `from` is injectable for deterministic tests.
+- `src/pages/Education/index.tsx`: import + both inline loops replaced with
+  `computePosingStreak(...)` (initializer guards `Array.isArray`; recalc reuses the
+  already-built `updated` array). Net: inline date-loop logic removed from two places.
+
+### Files changed
+- `src/utils/posingStreak.ts` — new tested util.
+- `src/pages/Education/index.tsx` — use the util in both streak spots.
+- `tests/unit/posingStreak.test.ts` — 6 tests (incl. the regression: an active
+  streak ending yesterday must read N, not 0, when today is unlogged).
+- `change-agent-report.md` — this entry.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (614 tests, +6 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-02 ([FIX] — area (e) widgets (dashboard Cardio) + localStorage stores: fixed a real, reachable **unclamped cardio-minutes → dashboard total blowout** in `src/store/cardioStore.ts`. A single cardio SESSION is bounded to 1–180 min — the per-session cap `src/utils/cardio.ts` explicitly documents ("each up to 180 min") and the Cardio widget input's own `max={180}` assume — but the write seam enforced no upper bound. The widget's `save()` (`src/components/widgets/CardioWidget.tsx:40-44`) parses the free `<input type="number">` and only guards `isNaN(mins) || mins <= 0`; HTML `min`/`max` never block a typed/pasted value, so a fat-fingered extreme — an extra digit on "180" ("1800"), or a pasted "99999" — passed straight to `addEntry`, which stored it verbatim. The dashboard `CardioWidget` then rendered `· {weekMins} min` where `weekMins = weekEntries.reduce((s,e)=>s+e.minutes,0)` (`CardioWidget.tsx:20,53`) → "· 99999 min this week", and `updateEntry` on an edit had the same hole. This is the cardio counterpart of the already-clamped workout reps/weight seam (`MAX_REPS`/`MAX_WEIGHT_KG` 9999, `workoutHandlers.ts`) and the daily weigh-in 30–300 clamp (`DailyWeighInWidget.tsx`) — cardio minutes was the one numeric entry point left unbounded. The LOAD seam shared the gap: `sanitizeEntries`/`loadInitial` coerced minutes with `Number()` and kept any finite value, so a corrupt/hand-edited `cardio_log` with `minutes: 99999` or a **negative** `minutes: -30` survived and was summed into the dashboard total too (the Diet page's `cardio.ts minutesOf` already rejects ≤0, so this was also a cross-surface desync). **Fix:** added `clampCardioMinutes(value)` (exported) returning a whole-minute value in `[1, 180]`, or `null` for a non-finite/non-positive (unusable) value, and routed all three seams through it — `addEntry`/`updateEntry` clamp (a `null` input is a no-op) and `sanitizeEntries` clamps huge values to 180 while dropping non-positive garbage (persisting the repair back, exactly like its existing string-coercion repair). Any legitimate entry (presets 20–45, a custom ≤180) is unchanged. Mirrors the codebase's established "clamp untrusted numeric at the write/read seam + test" pattern (`sanitizeReps`/`sanitizeWeightKg`, `clampCheckinWeightKg`, `clampMealCount`). Added `tests/unit/cardioMinutesClamp.test.ts` (6 tests): clamp cap/passthrough/round/string-coerce/reject-garbage, `addEntry`+`updateEntry` cap a 99999/50000 edit at 180, and `loadInitial` caps a stored 99999 + drops a negative then persists the repair. Verified tsc / tests (608, +6) / build all PASS.)
 
 ### STEP 0 — Requested changes

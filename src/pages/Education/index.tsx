@@ -11,6 +11,7 @@ import {
 } from '../../data/competitionPrep'
 import { getShowCountdown } from '../../utils/dates'
 import { computeCarbLoad } from '../../utils/carbLoad'
+import { computePosingStreak } from '../../utils/posingStreak'
 
 type Tab = 'posing' | 'prep' | 'peakweek' | 'firsttimer' | 'timeline'
 
@@ -229,15 +230,7 @@ export default function Education() {
   const [poseStreak, setPoseStreak] = useState<number>(() => {
     try {
       const dates: string[] = JSON.parse(localStorage.getItem(POSE_LOG_KEY) ?? '[]')
-      const set = new Set(dates)
-      let streak = 0
-      for (let i = 0; i < 366; i++) {
-        const d = new Date()
-        d.setDate(d.getDate() - i)
-        if (!set.has(d.toLocaleDateString('en-CA'))) break
-        streak++
-      }
-      return streak
+      return computePosingStreak(Array.isArray(dates) ? dates : [])
     } catch { return 0 }
   })
 
@@ -254,15 +247,8 @@ export default function Education() {
       localStorage.setItem(POSE_LOG_KEY, JSON.stringify(updated))
       const nowPosed = set.has(todayDateStr)
       setPosedToday(nowPosed)
-      // Recalculate streak
-      let streak = 0
-      for (let i = 0; i < 366; i++) {
-        const d = new Date()
-        d.setDate(d.getDate() - i)
-        if (!set.has(d.toLocaleDateString('en-CA'))) break
-        streak++
-      }
-      setPoseStreak(streak)
+      // Recalculate streak (in-progress today never resets it — see computePosingStreak).
+      setPoseStreak(computePosingStreak(updated))
     } catch { /* ignore */ }
   }
 
