@@ -3,6 +3,19 @@ import type { WorkoutLog, CheckIn, User } from '../types'
 // MET value for vigorous resistance training (ACSM standard).
 export const TRAINING_MET = 5.5
 
+// Upper bound (minutes) on a single session's duration used for the kcal-burn
+// estimate. A workout left in-progress (app closed) and completed/resumed hours
+// or days later — a flow the Training tab's auto-resume explicitly supports —
+// keeps its original started_at, so ended_at − started_at spans that whole real
+// gap rather than the time actually spent training. Uncapped, such a row burns
+// MET 5.5 × bodyweight × (gap in hours), e.g. a 48h span ≈ 21,000 kcal, which
+// blows out the dashboard and Training-tab "kcal burned" widgets and drives the
+// net-kcal/day readout deeply negative. No real single resistance session runs
+// this long, so clamp the per-session duration at a generous ceiling — the
+// upper-tail counterpart of the non-positive-duration skip below, mirroring the
+// cardio per-session minutes cap and the reps/weight write-seam clamps.
+export const MAX_SESSION_MINUTES = 240
+
 // The athlete's CURRENT bodyweight (kg) for training energy-expenditure math.
 //
 // Prefers the most recent check-in weigh-in — which tracks the cut week to week —
@@ -36,8 +49,10 @@ export interface TrainingBurnEntry {
 // then summed (matching both widgets' prior inline math), and the per-log breakdown
 // is returned for the Training tab's daily chips. Logs missing either timestamp —
 // or carrying a non-positive / non-finite duration (a corrupt/hand-edited row, or
-// ended_at before started_at) — are skipped so no NaN/negative burn reaches the UI.
-// A non-finite / non-positive bodyweight yields 0 total (empty breakdown).
+// ended_at before started_at) — are skipped so no NaN/negative burn reaches the UI,
+// and an implausibly long (left-open) span is clamped to MAX_SESSION_MINUTES so it
+// can't inflate the estimate. A non-finite / non-positive bodyweight yields 0 total
+// (empty breakdown).
 export function weeklyTrainingKcalBurned(
   logs: Pick<WorkoutLog, 'date' | 'started_at' | 'ended_at'>[],
   bodyweightKg: number,
@@ -49,10 +64,13 @@ export function weeklyTrainingKcalBurned(
     if (!log.started_at || !log.ended_at) continue
     const ms = new Date(log.ended_at).getTime() - new Date(log.started_at).getTime()
     if (!Number.isFinite(ms) || ms <= 0) continue
-    const hours = ms / (1000 * 60 * 60)
+    // Clamp a stale/left-open span to a plausible single-session length so one
+    // such row can't inflate the burn estimate (see MAX_SESSION_MINUTES).
+    const mins = Math.min(MAX_SESSION_MINUTES, ms / (1000 * 60))
+    const hours = mins / 60
     const kcal = Math.round(hours * TRAINING_MET * bodyweightKg)
     total += kcal
-    perLog.push({ date: log.date, kcal, mins: Math.round(hours * 60) })
+    perLog.push({ date: log.date, kcal, mins: Math.round(mins) })
   }
   return { total, perLog }
 }

@@ -1,5 +1,81 @@
 # Change Agent Report
 
+## Run: 2026-12-04 #2 ([FIX] — area (b) training engine + workout/session flows)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (the only
+`- [ ]` matches are in the format legend, not real items). Proceeded to debugging.
+
+### STEP 1 — Regression guard
+No regressions on a clean rebase of `master`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (623 tests, 110 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Area audited: (b) training engine + workout/session flows
+Rotated to (b) — least-recently covered (last 11-30 #2; the recent runs were
+f / a / d / e / c). Deep-read the whole area: `trainingEngine.ts`
+(freq / sets-per-ex / exercises-per-session / max-sets / weeks_total all clamped;
+`normalizeExercises` guards corrupt/AI session cells), `workoutHandlers.ts`
+(`sanitizeReps` / `sanitizeWeightKg` at every write seam), `WorkoutSession.tsx`
+(`clampSetCount`, `parseRepMidpoint`, `detectNewPRs` reps>0 guard),
+`WorkoutStats.tsx` + `WorkoutLogEditor.tsx`, `detectNewPRs` / `exerciseTrend` /
+`weeklySessionProgress`, and `planHandlers.ts` training paths. All of that is
+already hardened and tested. The one **real, reachable, unguarded** defect was in
+the shared training-burn util.
+
+### Bug fixed — unbounded session duration inflates the kcal-burn estimate
+**Root cause.** `weeklyTrainingKcalBurned` (`src/utils/trainingBurn.ts`) estimates
+calories as `MET 5.5 × bodyweight(kg) × duration(hours)`, where the duration comes
+straight from `ended_at − started_at` of each completed `workout_logs` row. It
+already **skips** the lower tail (missing timestamps, or a non-positive / non-finite
+duration) "so no NaN/negative burn reaches the UI", but the **upper tail was left
+unguarded** — the exact asymmetry `workoutHandlers.ts` called out for reps/weight
+and the 12-02 run closed for cardio minutes.
+
+A workout started, then left in-progress when the app is closed, and later
+completed or **resumed** (the Training tab's auto-resume effect,
+`src/pages/Training/index.tsx:83-89`, explicitly restores an in-progress workout
+across app sessions so the user can finish it) keeps its original `started_at`
+(set at `workout:start`) while `ended_at` is stamped at completion. So
+`ended_at − started_at` spans the whole real gap — hours or days — not the time
+actually spent training (the in-session summary uses a live `elapsedSeconds`
+timer, so it stays correct; only the DB-derived surfaces blow out). A 48-hour span
+burns `round(48 × 5.5 × 80) ≈ 21,120 kcal`.
+
+That inflated figure is shown prominently and drives a second readout negative:
+- Dashboard **"This Week's Volume"** widget — `~{totalKcalBurned} kcal` and
+  `net ~{dietPlan.calories_target − totalKcalBurned / thisWeekLogs.length} kcal/day`
+  (`src/components/widgets/TrainingVolumeWidget.tsx:44,77`), which goes deeply
+  negative.
+- Training tab **"This Week's Calorie Burn"** widget — the big `~{weeklyBurn}` number
+  and per-day chips `{date} ~{kcal}` / `({mins} min)` (`src/pages/Training/index.tsx:504,521,529`).
+
+**Fix.** Added `export const MAX_SESSION_MINUTES = 240` (a generous 4-hour ceiling —
+no real single resistance session reaches it; the cardio per-session cap is 180 min)
+and clamped the per-log duration in `weeklyTrainingKcalBurned`:
+`const mins = Math.min(MAX_SESSION_MINUTES, ms / 60000)` before computing hours /
+kcal, and the returned `mins` is the clamped value too (so the per-day chip's
+"(… min)" is bounded as well). Any normal session (≤ 4h) is byte-for-byte unchanged;
+only a left-open / corrupt span is bounded. Minimal, single-seam change shared by
+both widgets — mirrors the codebase's "clamp untrusted/extreme numeric at the
+computation seam + test" pattern (`clampCardioMinutes`, `sanitizeReps`/`sanitizeWeightKg`,
+`clampSetCount`).
+
+### Tests
+Added 2 tests to `tests/unit/trainingBurn.test.ts`: a 48-hour left-open log caps at
+`MAX_SESSION_MINUTES` (kcal `1760`, not the ~21,120 blowout; `mins === 240`), and a
+session exactly at the cap boundary is unchanged.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (625 tests, +2)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-04 ([FIX] — area (f) shows/competition + date/week logic)
 
 ### STEP 0 — Requested changes

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   TRAINING_MET,
+  MAX_SESSION_MINUTES,
   currentBodyweightKg,
   weeklyTrainingKcalBurned,
 } from '../../src/utils/trainingBurn'
@@ -57,6 +58,42 @@ describe('weeklyTrainingKcalBurned — MET 5.5 estimate', () => {
   it('returns zero burn for a non-finite / non-positive bodyweight (no NaN leak)', () => {
     expect(weeklyTrainingKcalBurned([oneHourLog('2026-11-10')], NaN)).toEqual({ total: 0, perLog: [] })
     expect(weeklyTrainingKcalBurned([oneHourLog('2026-11-10')], 0)).toEqual({ total: 0, perLog: [] })
+  })
+
+  // A workout left in-progress (app closed) and completed/resumed hours or days
+  // later — a flow the Training tab's auto-resume explicitly supports — stores a
+  // stale started_at, so ended_at − started_at spans that whole gap. Uncapped, a
+  // 48-hour span burns MET 5.5 × 80 × 48 ≈ 21,120 kcal, blowing out the dashboard
+  // and Training-tab "kcal burned" widgets and driving the net-kcal/day readout
+  // deeply negative. The per-session duration is bounded to MAX_SESSION_MINUTES so
+  // no single left-open log can inflate the estimate — the upper-tail counterpart
+  // of the existing non-positive-duration skip.
+  it('caps an implausibly long (left-open) session at MAX_SESSION_MINUTES', () => {
+    const twoDayLog = {
+      date: '2026-11-10',
+      started_at: '2026-11-10T08:00:00',
+      ended_at: '2026-11-12T08:00:00', // 48 hours later
+    }
+    const { total, perLog } = weeklyTrainingKcalBurned([twoDayLog], 80)
+    const cappedKcal = Math.round((MAX_SESSION_MINUTES / 60) * TRAINING_MET * 80)
+    expect(perLog).toHaveLength(1)
+    expect(perLog[0].mins).toBe(MAX_SESSION_MINUTES)
+    expect(perLog[0].kcal).toBe(cappedKcal)
+    expect(total).toBe(cappedKcal)
+    // Guard against the pre-fix blowout (48h → ~21,120 kcal).
+    expect(total).toBeLessThan(Math.round(48 * TRAINING_MET * 80))
+  })
+
+  it('leaves a long-but-plausible session at the cap boundary unchanged', () => {
+    // Exactly MAX_SESSION_MINUTES → unchanged (boundary is inclusive).
+    const atCap = {
+      date: '2026-11-10',
+      started_at: '2026-11-10T08:00:00',
+      ended_at: `2026-11-10T${String(8 + MAX_SESSION_MINUTES / 60).padStart(2, '0')}:00:00`,
+    }
+    const { perLog } = weeklyTrainingKcalBurned([atCap], 80)
+    expect(perLog[0].mins).toBe(MAX_SESSION_MINUTES)
+    expect(perLog[0].kcal).toBe(Math.round((MAX_SESSION_MINUTES / 60) * TRAINING_MET * 80))
   })
 })
 
