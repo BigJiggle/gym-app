@@ -24,6 +24,22 @@ const strArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((t) 
 function validPosing(e: unknown): e is PosingEntry {
   return isObj(e) && typeof e.date === 'string' && typeof e.focus === 'string' && Number.isFinite(e.minutes)
 }
+
+// Upper bound for a single logged posing session, matching the widget input's
+// `max={120}`. HTML `max` never blocks a typed/pasted value, so the custom-minutes
+// input's only guard was `isNaN(mins) || mins <= 0` (SleepWidget caps hours at 24;
+// cardio minutes clamp to [1,180]) — a fat-fingered extreme ("1500" instead of
+// "15", or a pasted "99999") persisted verbatim and inflated the badge and the
+// "· N min this week" total. Clamp at the write seam so posing matches its siblings.
+export const POSING_MAX_MINUTES = 120
+// Returns a whole-minute value in [1, POSING_MAX_MINUTES], or null for a non-finite
+// / non-positive (unusable) value so the caller skips the save — exactly as the
+// old `isNaN || <= 0` guard did for those cases.
+export function clampPosingMinutes(value: unknown): number | null {
+  const n = Math.round(Number(value))
+  if (!Number.isFinite(n) || n < 1) return null
+  return Math.min(POSING_MAX_MINUTES, n)
+}
 function validSleep(e: unknown): e is SleepEntry {
   return isObj(e) && typeof e.date === 'string' && Number.isFinite(e.hours)
 }

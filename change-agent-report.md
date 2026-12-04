@@ -1,5 +1,98 @@
 # Change Agent Report
 
+## Run: 2026-12-04 ([FIX] — area (f) shows/competition + date/week logic)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (all done; the
+only `- [ ]` matches are in the format-instructions header, not the queue). So this
+was a bug hunt, not a backlog item.
+
+### STEP 1 — Regression guard (all GREEN before the fix)
+Clean `master` pull (up to date) + `npm ci` (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`):
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (618 tests, 108 files)
+- `npx electron-vite build` → PASS
+
+No regression to fix — proceeded to the bug hunt.
+
+### STEP 2 — Bug hunt (area (f), rotating off 12-03 #2's (a) / 12-03's (d) / 12-02's (e))
+Area (f) was the least-recently audited (last on 11-29). Traced the full
+shows/date surface: `utils/dates.ts` (getShowCountdown / weekStartMonday /
+addDays), `services/showDates.ts` (weeksUntilShow / localToday), `showHandlers.ts`
+(syncPrimaryToNearest / shows:add/update/delete/cancel/setPrimary + diet regen),
+`competitionPrep.ts` (getWeekGuidance / buildPrepTimeline / PEAK_WEEK_PROTOCOL),
+`checkinSchedule.ts` (getNextCheckinDate / computeMissedSlots), the streak utils
+(posing/adherence), `weeklyRate.ts`, `weeksTracked.ts`, `carbLoad.ts`, and every
+competition widget (PeakWeek / PrepGuidance / PrepPace / QuickStats / Weekly
+Scorecard / Posing / Sleep / Supplement / Condition) plus the Education + Progress
++ Settings show sections.
+
+The date/week core is very mature — DST-safe calendar arithmetic, local-midnight
+countdowns consistent across every surface, duplicate-same-day and week-rollover
+guards, corrupt-interval infinite-loop guard, and write-seam clamps on cardio
+minutes, weigh-ins, and reps/weight were all already in place and well-tested.
+
+**Real, reachable bug found — the Posing widget's custom-minutes input had no
+upper-bound guard.** `PosingWidget.logPosing` parsed the free `<input type="number">`
+and only rejected `isNaN(mins) || mins <= 0` (`PosingWidget.tsx:26-27`). HTML
+`max={120}` never blocks a typed or pasted value, so a fat-fingered extreme — an
+extra digit on "15" ("1500"), or a pasted "99999" — persisted verbatim and then
+rendered `· {weekMins} min` where `weekMins = weekEntries.reduce((s,e)=>s+e.minutes,0)`
+(`PosingWidget.tsx:23,45`) → "· 99999 min this week", plus the same inflated number
+on the today badge. This is the posing counterpart of the already-fixed **cardio
+minutes** clamp (`clampCardioMinutes` → [1,180], `cardioStore.ts`) and the Sleep
+widget's own `hours > 24` reject (`SleepWidget.tsx`) — posing was the one remaining
+competition-widget numeric entry point left unbounded. (`validPosing` already keeps
+minutes a finite number, so there is no string-concat "3020" variant here as cardio
+had; the only gap was the magnitude of a user-typed value.)
+
+### STEP 3 — Fix (minimum, at the user-input write seam)
+- `src/components/widgets/competitionLogs.ts` — added `POSING_MAX_MINUTES = 120`
+  (matching the input's own `max`) and exported pure `clampPosingMinutes(value)`
+  returning a whole-minute value in `[1, 120]`, or `null` for a non-finite /
+  non-positive (unusable) value — mirroring `clampCardioMinutes`. `null` preserves
+  the old "skip the save" behavior for NaN/≤0, so legit entries are unchanged.
+- `src/components/widgets/PosingWidget.tsx` — `logPosing` now routes the typed
+  value through `clampPosingMinutes` (import updated); a huge value is clamped to
+  120 instead of stored verbatim, a ≤0/NaN value still skips the save. `quickLog`
+  (hardcoded 15/20 presets) needed no change.
+
+Scoped to the directly user-reachable input seam; the localStorage-corruption seam
+(`validPosing`, which currently drops only non-finite minutes) is left as a lead.
+
+### Files changed
+- `src/components/widgets/competitionLogs.ts` — `POSING_MAX_MINUTES` + `clampPosingMinutes`.
+- `src/components/widgets/PosingWidget.tsx` — clamp the custom-minutes write seam.
+- `tests/unit/posingMinutesClamp.test.ts` — new: 4 tests for the helper (passthrough,
+  huge→120, rounding, null for 0/negative/NaN/Infinity/""/"abc"/0.4).
+- `tests/unit/posingWidgetClamp.test.tsx` — new jsdom component regression: typing
+  "99999" into the custom input and saving stores `minutes === 120` and the body no
+  longer contains "99999". Verified it FAILS against the old `parseInt` guard first.
+- `change-agent-report.md` — this entry.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (623 tests, +5 new)
+- `npx electron-vite build` → PASS
+
+### Leads for future runs (NOT fixed — one fix per run; confirm before acting)
+- **(area f/e — localStorage corruption seam)** `competitionLogs.ts` `validSleep`
+  accepts ANY finite `hours` and `validPosing` ANY finite `minutes`, so a
+  hand-edited `sleep_log`/`posing_log` with e.g. `hours: 999` or `minutes: -30`
+  survives load and inflates the avg/week readouts. The widget INPUTs are now
+  guarded (sleep `>24` reject, posing clamp), but the LOAD/sanitize seam is not —
+  the cardio store tightened both. Low likelihood (requires manual edit); clamp in
+  the sanitizers if picked up.
+- **(carried from 12-03 #2) (area e/b — partly semantic)** Dashboard "This Week's
+  Volume" (`TrainingVolumeWidget.tsx:20-22,56`) counts raw completed logs, not
+  unique training days, so a same-day "↺ Redo" can render "4/3 sessions" (>100%).
+  Confirm intended denominator (logs vs scheduled days) before changing.
+- **(defensive, carried)** `WorkoutSession.tsx:522` progress bar divides by
+  `session.exercises.length` with no `>0` guard — no reachable empty-session path
+  found (SessionEditor blocks saving empty), so defensive-only.
+
+---
+
 ## Run: 2026-12-03 #2 ([FIX] — area (a) nutrition engine + Diet flows)
 
 ### STEP 0 — Requested changes

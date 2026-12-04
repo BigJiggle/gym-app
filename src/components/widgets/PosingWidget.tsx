@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { posingStore } from './competitionLogs'
+import { posingStore, clampPosingMinutes } from './competitionLogs'
 import { weekStartMondayStr } from '../../utils/dates'
 
 const POSING_FOCUSES = ['Full Routine', 'Quarter Turns', 'Front Double', 'Side Poses', 'Symmetry Round', 'Mandatory Poses']
@@ -23,8 +23,8 @@ export default function PosingWidget() {
   const weekMins = weekEntries.reduce((s, e) => s + e.minutes, 0)
 
   function logPosing() {
-    const mins = parseInt(minutes, 10)
-    if (!focus || isNaN(mins) || mins <= 0) return
+    const mins = clampPosingMinutes(minutes)
+    if (!focus || mins === null) return
     posingStore.set([...posingLog.filter((e) => e.date !== todayStr), { date: todayStr, focus, minutes: mins }])
     setInputOpen(false)
     setMinutes('')
