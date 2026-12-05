@@ -21,10 +21,6 @@ export const DEFAULT_SUPPLEMENTS = ['Creatine', 'Fish Oil', 'Vitamin D', 'Multi-
 const isObj = (e: unknown): e is Record<string, unknown> => typeof e === 'object' && e !== null
 const strArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((t) => typeof t === 'string')
 
-function validPosing(e: unknown): e is PosingEntry {
-  return isObj(e) && typeof e.date === 'string' && typeof e.focus === 'string' && Number.isFinite(e.minutes)
-}
-
 // Upper bound for a single logged posing session, matching the widget input's
 // `max={120}`. HTML `max` never blocks a typed/pasted value, so the custom-minutes
 // input's only guard was `isNaN(mins) || mins <= 0` (SleepWidget caps hours at 24;
@@ -40,6 +36,28 @@ export function clampPosingMinutes(value: unknown): number | null {
   if (!Number.isFinite(n) || n < 1) return null
   return Math.min(POSING_MAX_MINUTES, n)
 }
+
+// Load-seam sanitizer for posing_log. The WRITE seam (clampPosingMinutes, used by
+// PosingWidget.logPosing) bounds every stored session to [1, POSING_MAX_MINUTES], but
+// the old load filter (`validPosing`) only checked `Number.isFinite(e.minutes)` — so a
+// corrupt / hand-edited posing_log carrying a finite-but-out-of-range minutes (99999,
+// -30, 0) survived load and was summed into PosingWidget's "· N min this week" total
+// (weekEntries.reduce((s,e)=>s+e.minutes,0)) and rendered verbatim, a load/write seam
+// inconsistency. Mirror the cardio store's sanitizeEntries: clamp each entry's minutes
+// on load and drop any entry whose minutes is unusable (non-finite / < 1), alongside the
+// prior drop of non-object / missing-field entries. Shape-preserving for a valid,
+// in-range log. (createLocalStore persists the cleaned value on the next set(), so the
+// repair is not lost.)
+function sanitizePosingEntries(raw: PosingEntry[]): PosingEntry[] {
+  const out: PosingEntry[] = []
+  for (const e of raw as unknown[]) {
+    if (!isObj(e) || typeof e.date !== 'string' || typeof e.focus !== 'string') continue
+    const minutes = clampPosingMinutes(e.minutes)
+    if (minutes === null) continue
+    out.push({ date: e.date, focus: e.focus, minutes })
+  }
+  return out
+}
 function validSleep(e: unknown): e is SleepEntry {
   return isObj(e) && typeof e.date === 'string' && Number.isFinite(e.hours)
 }
@@ -50,7 +68,7 @@ function validSupplementDay(e: unknown): e is SupplementDay {
   return isObj(e) && typeof e.date === 'string' && strArray(e.taken)
 }
 
-export const posingStore = createLocalStore<PosingEntry[]>('posing_log', () => [], (a) => a.filter(validPosing))
+export const posingStore = createLocalStore<PosingEntry[]>('posing_log', () => [], sanitizePosingEntries)
 export const sleepStore = createLocalStore<SleepEntry[]>('sleep_log', () => [], (a) => a.filter(validSleep))
 export const conditionStore = createLocalStore<ConditionEntry[]>('condition_log', () => [], (a) => a.filter(validCondition))
 export const supplementListStore = createLocalStore<string[]>('supplement_list', () => [...DEFAULT_SUPPLEMENTS], (a) => a.filter((s): s is string => typeof s === 'string'))

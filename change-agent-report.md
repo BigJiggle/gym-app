@@ -1,5 +1,90 @@
 # Change Agent Report
 
+## Run: 2026-12-05 ([FIX] — area (e) widgets + localStorage stores: posing-log load-seam clamp)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (all 13 are
+`- [x]`). No backlog item to implement — proceeded to the debug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (625 tests, 110 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary
+403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Bug hunt
+Rotated off 12-04 #2's (b). Deep-audited area **(c) check-in + Progress + adaptive
+nutrition** first (oldest-covered, last 12-01) and found it **still clean** — every
+SCOPE error path traced is guarded (checkinEngine `parseAdjustments` / `clampCheckinWeightKg`
+/ Theil–Sen `weightTrendPct` dx≤0 skip; checkinHandlers submit/submitMissed/update
+dup-date + renumber + date-ordered "previous"; checkinSchedule `countMissedBetween`
+interval≤0 → 0; Progress BF/trend/projection/measurement guards; weeklyRate / targetWeight
+/ refeed / units / water). Also spot-checked (a) nutritionEngine (normalizeMeals,
+sanitize*/clampWeightKg/clampMealCount all guarded), (b) workoutHandlers + trainingEngine
+(sanitizeReps/sanitizeWeightKg, exercises/sets/freq finite+positive clamps), (d)
+userSanitize + settingsHandlers + DB schema/migrations, and parseRepMidpoint /
+detectNewPRs / exerciseTrend / weeksTracked / posingStreak — all clean.
+
+**Found the real bug in area (e)** — a load/write seam inconsistency in the shared
+posing log, the exact parallel to the **cardio-minutes** load-seam gap fixed on 12-02.
+
+### The bug — posing_log load seam keeps finite-but-out-of-range minutes
+`src/components/widgets/competitionLogs.ts`. A single posing session's minutes are
+bounded to `[1, POSING_MAX_MINUTES(=120)]` — the invariant the **write** seam
+(`clampPosingMinutes`, used by `PosingWidget.logPosing`) enforces and the custom-minutes
+input's `max={120}` assumes. But the **load** seam did not: `posingStore` sanitized with
+`(a) => a.filter(validPosing)`, and `validPosing` only required
+`Number.isFinite(e.minutes)`. So a corrupt / hand-edited `posing_log` localStorage entry
+with a finite-but-out-of-range minutes — a fat-fingered `99999`, or a **negative** `-30`,
+or `0` — **passed the filter unchanged** and reached the widget:
+`PosingWidget` (`src/components/widgets/PosingWidget.tsx:23`) renders
+`weekMins = weekEntries.reduce((s,e)=>s+e.minutes,0)` as "· {weekMins} min this week"
+(→ "· 99999 min" / a negative total) and shows `{todayEntry.minutes} min` verbatim; a `0`
+or negative entry also still counts as a logged "posing day" on the Dashboard **Weekly
+Prep Scorecard** (`WeeklyScorecardWidget` `posingDays`). localStorage is user-editable and
+"corrupted or hand-edited localStorage" is an explicit SCOPE class. This is the same
+load-seam hole the 12-02 cardio fix closed — its `clampCardioMinutes` is applied in
+`sanitizeEntries` on load specifically so "a corrupt/hand-edited negative can't be summed
+into the dashboard total"; posing's write seam was clamped in a prior run but its load
+seam was left on the finite-only `validPosing` check.
+
+### The fix (minimum, at the seam)
+- Replaced `validPosing` with `sanitizePosingEntries(raw)`: drops non-object /
+  missing-`date` / missing-`focus` entries (prior `validPosing` behavior), then routes
+  each entry's minutes through the existing `clampPosingMinutes` — clamping a huge value
+  to 120, rounding a fractional one, and **dropping** any non-finite / `< 1` (negative /
+  zero) entry. Returns a well-formed `PosingEntry`. Shape-preserving for a valid, in-range
+  log; `createLocalStore` persists the cleaned value on the next `set()`.
+- `posingStore` now sanitizes with `sanitizePosingEntries` instead of
+  `(a) => a.filter(validPosing)`. `validPosing` had no other reference, so it was removed
+  (tsc clean, no unused-symbol error). Mirrors the codebase's established "clamp untrusted
+  numeric at BOTH the write and read seams + test" pattern (`clampCardioMinutes` in
+  `cardioStore.sanitizeEntries`, `sanitizeReps`/`sanitizeWeightKg`, `clampCheckinWeightKg`).
+
+### Tests added
+`tests/unit/posingLoadSeamClamp.test.ts` (5 tests): a stored `99999` clamps to 120 on
+load; non-positive `-30` and `0` are dropped (only the valid 20-min entry survives); a
+fractional `15.6` rounds to 16; non-object / missing-field entries are still dropped; and
+a well-formed in-range log is returned unchanged. All 5 **failed** against the old
+`validPosing` filter (3 of them — huge / non-positive / fractional) and pass after the fix.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (630 tests, +5 new)
+- `npx electron-vite build` → PASS
+
+### Deferred (documented lead, NOT fixed this run — one focused fix per run)
+The **sleep** log has the identical load-seam gap: `validSleep` only checks
+`Number.isFinite(e.hours)`, while the SleepWidget write path caps hours at 24. A
+corrupt/hand-edited `sleep_log` with `hours: 999` or a negative survives load and would
+inflate the 7-day sleep average (`SleepWidget` `reduce(...)/length`). Fix next run by
+giving sleep its own `clampSleepHours` (0–24) + load-seam sanitizer, mirroring this
+posing fix and the cardio precedent.
+
+---
+
 ## Run: 2026-12-04 #2 ([FIX] — area (b) training engine + workout/session flows)
 
 ### STEP 0 — Requested changes
