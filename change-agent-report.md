@@ -1,5 +1,75 @@
 # Change Agent Report
 
+## Run: 2026-12-05 #2 ([FIX] — area (e) widgets + localStorage stores: sleep-log load-seam clamp)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (the only
+`- [ ]` matches are in the format legend, not real items). Proceeded to debugging.
+
+### STEP 1 — Regression guard (all PASS on a clean rebase of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (630 tests, 111 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Bug hunt
+Completed the **documented deferred lead** from the previous run (2026-12-05 #1),
+which fixed the posing-log load seam and explicitly queued the identical sleep-log
+gap as "Fix next run." Verified the bug is real and reachable before fixing (it is
+the exact parallel of the already-shipped posing and cardio load-seam clamps), so
+this is a sure, pre-identified defect rather than a new-area speculative hunt.
+
+### The bug — sleep_log load seam keeps finite-but-out-of-range hours
+`src/components/widgets/competitionLogs.ts`. A single night's sleep is bounded to
+`(0, 24]` by the **write** seam (`SleepWidget.logSleep`, `src/components/widgets/SleepWidget.tsx:30`,
+rejects `hours <= 0 || hours > 24`). But the **load** seam did not: `sleepStore`
+sanitized with `(a) => a.filter(validSleep)`, and `validSleep` only required
+`Number.isFinite(e.hours)`. So a corrupt / hand-edited `sleep_log` localStorage entry
+with a finite-but-out-of-range hours — a pasted `999`, or a **negative** `-5`, or `0`
+— **passed the filter unchanged** and reached the widget:
+`SleepWidget` computes `avgHours = recentWithData.reduce((s,d)=>s+d.entry!.hours,0)/length`
+(`SleepWidget.tsx:24`) and renders it as "{avgHours}h avg (7 days)", so a single `999`
+drives the 7-day average (and its good/medium/bad color) to nonsense; the today badge,
+edit-prefill, and per-day cells also render the raw value verbatim. localStorage is
+user-editable and "corrupted or hand-edited localStorage" is an explicit SCOPE class.
+Same load-seam hole the 12-02 cardio fix and the 12-05 #1 posing fix closed.
+
+### The fix (minimum, at the seam)
+- Added `clampSleepHours(value)` → `(0, SLEEP_MAX_HOURS=24]` or `null` for a
+  non-finite / non-positive (unusable) value. **Unlike posing minutes, sleep hours are
+  NOT rounded** — the widget allows 0.5-hour steps, so `6.5` is a valid stored value.
+- Added `sanitizeSleepEntries(raw)`: drops non-object / missing-`date` entries (prior
+  `validSleep` behavior), then routes each entry's hours through `clampSleepHours` —
+  clamping a huge value to 24 and dropping any non-finite / `<= 0` entry. Shape-preserving
+  for a valid, in-range log; `createLocalStore` persists the cleaned value on next `set()`.
+- `sleepStore` now sanitizes with `sanitizeSleepEntries` instead of `(a) => a.filter(validSleep)`.
+  `validSleep` had no other code reference, so it was removed (tsc clean). Mirrors the
+  codebase's established "clamp untrusted numeric at BOTH the write and read seams + test"
+  pattern (`sanitizePosingEntries`/`clampPosingMinutes`, `clampCardioMinutes`, `clampCheckinWeightKg`).
+
+### Tests added
+`tests/unit/sleepLoadSeamClamp.test.ts` (5 tests): a stored `999` clamps to 24 on load;
+non-positive `-5` and `0` are dropped (only the valid 7.5h entry survives); a valid
+fractional `6.5` is preserved (no rounding); non-object / missing-date / non-numeric-hours
+entries are still dropped; and a well-formed in-range log is returned unchanged. The
+huge-clamp and non-positive-drop tests both **failed** against the old `validSleep` filter
+(verified via `git stash`) and pass after the fix.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (635 tests, +5 new)
+- `npx electron-vite build` → PASS
+
+### Deferred leads for a future run (NOT fixed this run — one focused fix per run)
+No new unguarded load-seam gap remains among the competition log stores: `condition_log`
+and `supplement_log` carry only string-array / tag fields (no unbounded numeric), and
+posing/sleep/cardio are now all clamped at both seams. Next run should **rotate off (e)**
+— least-recently-covered areas are (f) shows/competition + date/week logic and (a)
+nutrition engine + Diet flows.
+
+---
+
 ## Run: 2026-12-05 ([FIX] — area (e) widgets + localStorage stores: posing-log load-seam clamp)
 
 ### STEP 0 — Requested changes

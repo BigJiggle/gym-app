@@ -58,8 +58,37 @@ function sanitizePosingEntries(raw: PosingEntry[]): PosingEntry[] {
   }
   return out
 }
-function validSleep(e: unknown): e is SleepEntry {
-  return isObj(e) && typeof e.date === 'string' && Number.isFinite(e.hours)
+// Upper bound for a single night's sleep, matching the SleepWidget write seam
+// (`logSleep` rejects `hours <= 0 || hours > 24`). Fractional hours (0.5 steps)
+// are valid, so — unlike posing minutes — the value is NOT rounded.
+export const SLEEP_MAX_HOURS = 24
+// Returns hours in (0, SLEEP_MAX_HOURS], or null for a non-finite / non-positive
+// (unusable) value so the caller drops the entry.
+export function clampSleepHours(value: unknown): number | null {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 0) return null
+  return Math.min(SLEEP_MAX_HOURS, n)
+}
+
+// Load-seam sanitizer for sleep_log. The WRITE seam (SleepWidget.logSleep) only
+// stores hours in (0, 24], but the old load filter (`validSleep`) checked just
+// `Number.isFinite(e.hours)` — so a corrupt / hand-edited sleep_log carrying a
+// finite-but-out-of-range hours (999, -5, 0) survived load and inflated the
+// SleepWidget "7 days avg" (recentWithData.reduce(...)/length) and rendered
+// verbatim in the today badge and per-day cells, a load/write seam inconsistency.
+// Mirror sanitizePosingEntries / the cardio store: clamp each entry's hours on
+// load and drop any entry whose hours is unusable (non-finite / <= 0), alongside
+// the prior drop of non-object / missing-date entries. Shape-preserving for a
+// valid, in-range log. (createLocalStore persists the cleaned value on next set().)
+function sanitizeSleepEntries(raw: SleepEntry[]): SleepEntry[] {
+  const out: SleepEntry[] = []
+  for (const e of raw as unknown[]) {
+    if (!isObj(e) || typeof e.date !== 'string') continue
+    const hours = clampSleepHours(e.hours)
+    if (hours === null) continue
+    out.push({ date: e.date, hours })
+  }
+  return out
 }
 function validCondition(e: unknown): e is ConditionEntry {
   return isObj(e) && typeof e.date === 'string' && strArray(e.tags) && typeof e.note === 'string'
@@ -69,7 +98,7 @@ function validSupplementDay(e: unknown): e is SupplementDay {
 }
 
 export const posingStore = createLocalStore<PosingEntry[]>('posing_log', () => [], sanitizePosingEntries)
-export const sleepStore = createLocalStore<SleepEntry[]>('sleep_log', () => [], (a) => a.filter(validSleep))
+export const sleepStore = createLocalStore<SleepEntry[]>('sleep_log', () => [], sanitizeSleepEntries)
 export const conditionStore = createLocalStore<ConditionEntry[]>('condition_log', () => [], (a) => a.filter(validCondition))
 export const supplementListStore = createLocalStore<string[]>('supplement_list', () => [...DEFAULT_SUPPLEMENTS], (a) => a.filter((s): s is string => typeof s === 'string'))
 export const supplementLogStore = createLocalStore<SupplementDay[]>('supplement_log', () => [], (a) => a.filter(validSupplementDay))
