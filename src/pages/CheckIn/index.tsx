@@ -9,6 +9,7 @@ import Card from '../../components/ui/Card'
 import type { CheckIn } from '../../types'
 import { localDateStr, getShowCountdown } from '../../utils/dates'
 import { computeMissedSlots } from '../../utils/checkinSchedule'
+import { countLoggedMealsInRange } from '../../utils/mealCompletions'
 import { ratingBgClass, ratingTextClass, type RatingDirection } from '../../utils/ratingColor'
 import { computeWeeklyWeightRate } from '../../utils/weeklyRate'
 import { parseTargetWeightKg } from '../../utils/targetWeight'
@@ -419,8 +420,13 @@ export default function CheckIn() {
       const daysSince = Math.max(1, Math.ceil(
         (Date.now() - new Date(periodStart + 'T12:00:00').getTime()) / (1000 * 60 * 60 * 24)
       ))
-      const expectedMeals = dietPlan!.meals!.length * daysSince
-      const actualMeals = completions.filter((c) => c.date > periodStart && c.date <= today).length
+      const mealCount = dietPlan!.meals!.length
+      const expectedMeals = mealCount * daysSince
+      // Count only completions that still map to a meal in the CURRENT plan — a raw
+      // range count includes orphaned completions left on past days by a mid-week
+      // meal-count reduction, inflating actual past expected ("36 of ~20 logged") and
+      // the submitted diet_adherence. Mirrors every other count surface (countLoggedMeals).
+      const actualMeals = countLoggedMealsInRange(completions, periodStart, today, mealCount)
       const adherence = Math.min(100, Math.round((actualMeals / expectedMeals) * 100))
       setDietAdherence(adherence)
       setAutoFillMeals({ actual: actualMeals, expected: expectedMeals })

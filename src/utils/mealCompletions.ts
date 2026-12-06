@@ -28,3 +28,34 @@ export function countLoggedMeals(
     (c) => c.date === date && c.meal_index >= 0 && c.meal_index < mealCount
   ).length
 }
+
+// Range variant of countLoggedMeals: count completions in the half-open window
+// (afterDate, throughDate] that still map to a meal in the CURRENT plan.
+//
+// The Check-In page auto-fills diet adherence as actual/expected over the period
+// since the last check-in, where expected = currentMealCount * daysSince. It used
+// a raw `completions.filter(dateInRange).length` for `actual`, which — exactly like
+// the per-day COMPLETION COUNTS this file's countLoggedMeals was built to fix —
+// still counts ORPHANED completions: a mid-week meal-count REDUCTION leaves past-day
+// completions at the now-removed indices (clearOrphanedMealCompletions purges only
+// date >= today). With a 6-meal day logged before a shrink to 4, `actual` counts all
+// 6 while `expected` uses 4, so the auto-fill reads a nonsensical "36 of ~20 meals
+// logged" and the submitted diet_adherence is inflated (clamped at 100%, hiding a
+// genuinely low week). Counting only current-plan-mapped completions — the SAME
+// mapped set every macro/count surface uses — keeps `actual` consistent with
+// `expected`. Bounds match countLoggedMeals; the date window is (afterDate, throughDate]
+// to mirror the Check-In period (strictly after the last check-in, through today).
+export function countLoggedMealsInRange(
+  completions: Pick<MealCompletion, 'date' | 'meal_index'>[],
+  afterDate: string,
+  throughDate: string,
+  mealCount: number
+): number {
+  return completions.filter(
+    (c) =>
+      c.date > afterDate &&
+      c.date <= throughDate &&
+      c.meal_index >= 0 &&
+      c.meal_index < mealCount
+  ).length
+}

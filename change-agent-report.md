@@ -1,5 +1,92 @@
 # Change Agent Report
 
+## Run: 2026-12-06 ([FIX] — area (c) check-in + Progress + adaptive nutrition: Check-In diet-adherence auto-fill counts orphaned meal completions)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (all 13 are
+`- [x]`; the only `- [ ]` strings are in the format legend). Proceeded to debugging.
+
+### STEP 1 — Regression guard (all PASS on a clean `git pull --rebase` of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (635 tests, 112 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Bug hunt (rotated off (e))
+Previous three runs were all area (e) (posing/sleep/cardio load-seam clamps). Rotated
+to the least-recently-covered areas. Deep-audited **(f) shows/competition + date/week**
+(dates.ts, showDates.ts, showHandlers.ts, competitionPrep.ts, Peak/PrepPace/Scorecard
+widgets) and **(a) nutrition engine + Diet flows** (nutritionEngine.ts, refeed.ts,
+GroceryList, WeeklyMealView, swap/reorder handlers) — both **clean** (every SCOPE error
+path traced is already guarded). Spot-checked **(b) training** (trainingEngine.ts,
+workoutHandlers.ts, WorkoutSession/WorkoutStats) — clean. Found the real, reachable
+defect in **(c)** — a documented lead from the 2026-12-01 audit (report line 485):
+the Check-In diet-adherence auto-fill counts orphaned meal completions.
+
+### The bug — Check-In diet-adherence auto-fill counts orphaned completions
+`src/pages/CheckIn/index.tsx` (the "auto-fill diet adherence" effect). Adherence is
+computed as `actual / expected` over the period since the last check-in, where
+`expected = currentMealCount * daysSince`. `actual` was a **raw** range count:
+`completions.filter(c => c.date > periodStart && c.date <= today).length` — with **no
+meal_index guard**. A mid-week **meal-count REDUCTION** (Settings change / Regenerate /
+AI refine) leaves PAST-day completions at the now-removed indices: `clearOrphanedMealCompletions`
+purges only `date >= today`, so a day logged 6/6 under a 6-meal plan keeps its index 4 & 5
+rows after the plan shrinks to 4. Those orphans are then summed into `actual` while
+`expected` uses the current (smaller) count, so:
+- the auto-fill explainer renders a nonsensical **"Auto-filled: 36 of ~20 expected meals
+  logged"** (actual > expected — the exact "6/4" class the 11-24 Scorecard, the
+  WeeklyMealView, and the Dashboard streak fixes all closed), and
+- the submitted `diet_adherence` is **inflated** — clamped at 100% by `Math.min(100, …)`,
+  which HIDES a genuinely low-adherence week and suppresses the engine's
+  `diet_adherence < 60` coaching note (a value-shown / stored-value desync).
+
+Completions are a user-accessible, reachable surface and the meal-count reduction path is
+a normal in-app action, so this is reachable without hand-editing. It is the diet-adherence
+twin of the **training**-adherence auto-fill directly above it (which already filters by a
+real completed-session set), and the last remaining raw-count seam after the macro/count
+surfaces were all migrated to `countLoggedMeals`.
+
+### The fix (minimum, reuse the established orphan-guard)
+- Added `countLoggedMealsInRange(completions, afterDate, throughDate, mealCount)` to
+  `src/utils/mealCompletions.ts` — the range variant of the existing `countLoggedMeals`,
+  counting only completions in the half-open window `(afterDate, throughDate]` whose
+  `meal_index` is `>= 0 && < mealCount` (same bounds as `countLoggedMeals`; window mirrors
+  the Check-In period: strictly after the last check-in, through today).
+- `CheckIn/index.tsx`: replaced the raw `actual` count with
+  `countLoggedMealsInRange(completions, periodStart, today, mealCount)`. `expected` is
+  unchanged. Now `actual` can never exceed `expected` via orphans, the explainer reads
+  correctly, and the submitted adherence reflects only current-plan meals — consistent
+  with every other count/macro surface. A plan that GREW (no orphans) is unaffected.
+
+### Tests added
+`tests/unit/checkinDietAdherenceOrphans.test.ts` (5 tests): the headline case — two past
+days logged 6/6 then the plan shrank to 4 → `actual` is 8 (not the raw 12) and
+`actual <= expected` (the assertion a raw count **fails**, 12 > 8); the half-open
+`(afterDate, throughDate]` window (periodStart excluded, today included); corrupt negative
+index dropped; plan-grew no-op; zero-meal plan → 0.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (640 tests, +5 new)
+- `npx electron-vite build` → PASS
+
+### Deferred leads for a future run (NOT fixed — one focused fix per run; confirm before acting)
+- **(area b, defensive — low)** `WorkoutSession.tsx` progress bar divides by
+  `session.exercises.length` with no `> 0` guard; no reachable empty-session path was found
+  (SessionEditor blocks saving an empty session, normalizeExercises yields [] only for a
+  corrupt cell), so defensive-only. (Carried from the 12-01 audit.)
+- **(area f, low / needs confirmation)** `shows:add` (`showHandlers.ts`) inserts
+  `data.show_date` without a `^\d{4}-\d{2}-\d{2}$` format check (unlike `persistProfileShowDate`).
+  The Settings `type="date"` input blocks a malformed value, but a hand-edited `shows.show_date`
+  cell could make the derived `users.show_date` reach `getShowCountdown`, which returns NaN
+  (totalDays/weeks NaN, isPast false) → "NaN days out" in the prep widgets. Marginal (requires
+  DB edit); confirm reachability before adding a seam guard.
+
+### Area coverage this run: audited (f), (a), (b) [clean]; fixed (c). Next run should rotate to (d) or (e).
+
+---
+
 ## Run: 2026-12-05 #2 ([FIX] — area (e) widgets + localStorage stores: sleep-log load-seam clamp)
 
 ### STEP 0 — Requested changes
