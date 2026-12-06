@@ -1,5 +1,97 @@
 # Change Agent Report
 
+## Run: 2026-12-06 #2 ([AUDIT — NO BUG FOUND] — area (d) onboarding + Settings + reset + data lifecycle)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (all 13 are
+`- [x]`; the only `- [ ]` strings are in the format legend). Proceeded to debugging.
+
+### STEP 1 — Regression guard (all PASS on a clean `git pull --rebase` of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (640 tests, 113 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Bug hunt (rotated off (c))
+Last run was area (c). Recent coverage order: (c), (e), (e), (b), (f), (a), (d).
+Rotated to **(d) onboarding + Settings + reset + data lifecycle**, the primary area,
+and traced every SCOPE error path there plus the surfaces those settings feed into.
+**No new real, reachable bug was found** — every path audited is already guarded,
+usually with an explanatory comment referencing the prior fix that closed it.
+
+### What was audited (SCOPE error paths traced — all guarded)
+
+**Data lifecycle / reset (`src/utils/resetData.ts`, `electron/ipc/userHandlers.ts`,
+`src/store/userStore.ts`):**
+- `isPreservedKey` / `mergeWeighIns` / `resetLocalData` — invalid weigh-in entries
+  dropped (`isValidWeighIn`: finite, >0), collect-then-delete avoids mutating the
+  store index mid-iteration, check-in weights folded in with same-date daily entries
+  winning. `user:resetAll` snapshots check-in weights before the cascade delete.
+- `resetAllData` wraps `resetLocalData` in try/catch (localStorage unavailable) and
+  hard-reloads so module/zustand singletons (planStore/cardioStore/widget caches)
+  re-init from the cleared DB — guards the "deleted data resurrects on next log" case.
+
+**Profile write seam (`electron/ipc/userSanitize.ts`):** `clampMealCount` (1–20),
+`clampSnackCount` (0–20), `clampBodyFatPct` (3–60), `clampAge`/`clampHeightCm`/
+`clampWeightKgField`/`clampTrainingFrequency`/`clampExercisesPerSession`/
+`clampSetsPerExercise` all floor+ceil and drop non-finite (cleared field → NaN →
+undefined → dropped so a required column is never NULLed). `sanitizeUserCreate` drops
+an orphaned division (no show_date); `sanitizeUserUpdate` drops derived show_date /
+division. `parseUser` / `safeJsonArray` degrade a corrupt JSON cell to `[]` so a bad
+cell can't brick `user:get` at startup.
+
+**Onboarding (`src/pages/Onboarding/index.tsx`, `steps/Step1Personal.tsx`,
+`Step2Goals.tsx`, `Step4Nutrition.tsx`):** `validateStep` bounds name/age (16–80)/
+height (100–250)/weight (30–300)/experience; imperial ft-in conversion rounds-then-
+splits (no "5 ft 12 in"); cleared numeric inputs map to `undefined` not NaN;
+meal/snack counts via bounded `Stepper` (1–20 / 0–20); a division without a show_date
+is dropped at the create seam. Show-date input is `type="date"` (format-safe) and the
+submit guards empty.
+
+**Settings (`src/pages/Settings/index.tsx`, `src/store/settingsStore.ts`):**
+edit-profile numeric inputs feed the clamped `user:update` seam; imperial height/weight
+conversions clamp at the seam; check-in day/frequency/interval are `Select`-only
+(values 0–6 / weekly-biweekly / 1·3·7·14) so no free-typed out-of-range value;
+`checkin:nextAllowed` rejection is caught in the renderer; `settingsStore` merges over
+`DEFAULTS` and applies zoom/theme safely; add-show guards empty date.
+
+**Adjacent surfaces the settings feed (re-verified clean):** `checkinSchedule.ts` /
+`services/checkinSchedule.ts` (`countMissedBetween` guards interval ≤0 / non-finite
+→ no infinite loop; `getNextCheckinDate` noon-anchored, day-mode walk-back guarded);
+`dates.ts` (`getShowCountdown` noon/midnight anchors are DST-safe by a 12 h buffer;
+`weekStartMonday`/`addDays` use calendar arithmetic not ms); `mealCompletionHandlers`
+(`UNIQUE(user_id,date,meal_index)` + `INSERT OR REPLACE` → no duplicate same-day
+completions; `clearOrphanedMealCompletions` purges today/future on every meal-count-
+reducing path, so today's raw "meals eaten" count can never include an orphan);
+`useWaterLog`/`DailyWeighInWidget` (parse with NaN fallback, 30–300 kg clamp, non-
+overlapping 7-day windows); `nutritionEngine.normalizeMeals` (coerces every meal to a
+valid name/time/number/foods-array shape so no renderer `.split`/`.length`/`.map`
+crash); `planHandlers` swap/reorder/recalc (all read via `normalizeMeals`, bounds-check
+`mealIndex`, remap completions on reorder under the UNIQUE constraint);
+`trainingEngine` (freq clamped 2–6, exercises/sets guarded against 0/NaN,
+`day_of_week` always 1–6); `SessionsWeekWidget`/`TrainingVolumeWidget` (percentage/
+net-kcal divisions guarded by `length > 0` / early empty-state return);
+`computeWeeklyWeightRate` / `checkinEngine` (`weeksBetweenDates` + bodyweight guards,
+`parseAdjustments` shape guard).
+
+### Carried-forward deferred leads (still NOT worth a fix — confirmed this run)
+- **(area b, defensive — low)** `WorkoutSession.tsx:522` progress bar computes
+  `(doneCount / session.exercises.length) * 100` with no `> 0` guard. Confirmed this
+  only yields a cosmetic `width: NaN%` (renders as an empty bar), never a crash, and is
+  reachable only via a hand-edited/corrupt `training_sessions.exercises` cell that
+  `normalizeExercises` already degrades to `[]`. Fixing it would be guarding correct,
+  non-crashing code — out of scope per "do not fix correct code."
+- **(infra — not reachable via UI)** `checkin:nextAllowed` would throw on
+  `new Date(NaN).toISOString()` if `checkin_interval_days` were a non-numeric DB value
+  in interval mode, but the only writers are fixed-value `Select`s (1/3/7/14), and the
+  renderer catches the rejection (nextAllowed → null → form open) so it degrades
+  gracefully. Not reachable from normal use; no fix.
+
+### STEP 3–4 — No change made
+Working tree left unmodified (`git status` clean). `git reset --hard` not needed.
+tsc / tests / build remain green from STEP 1. Only this report is committed.
+
 ## Run: 2026-12-06 ([FIX] — area (c) check-in + Progress + adaptive nutrition: Check-In diet-adherence auto-fill counts orphaned meal completions)
 
 ### STEP 0 — Requested changes
