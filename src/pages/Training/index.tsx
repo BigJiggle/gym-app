@@ -14,6 +14,7 @@ import { TRAINING_WIDGET_META, trainingWidgetStore } from '../../components/widg
 import type { TrainingSession, ExerciseLibraryItem } from '../../types'
 import { parseLocalDate, weekStartMondayStr } from '../../utils/dates'
 import { findPrevSessionLog } from '../../utils/prevSessionLog'
+import { topSetByExercise } from '../../utils/topSetByExercise'
 import { weeklySessionProgressFromLogs } from '../../utils/weeklySessionProgress'
 import { currentBodyweightKg, weeklyTrainingKcalBurned } from '../../utils/trainingBurn'
 import { computeExerciseTrend } from '../../utils/exerciseTrend'
@@ -844,25 +845,14 @@ export default function Training() {
                     (s) => s.id === log.session_id
                   ) as any | undefined
 
-                  // Top set (max weight) per exercise for this log
-                  const topSets = new Map<string, { weightKg: number; reps: number }>()
-                  for (const s of log.sets ?? []) {
-                    if (s.skipped || !s.weight_kg || !s.reps_actual) continue
-                    const ex = topSets.get(s.exercise_name)
-                    if (!ex || s.weight_kg > ex.weightKg) {
-                      topSets.set(s.exercise_name, { weightKg: s.weight_kg, reps: s.reps_actual })
-                    }
-                  }
+                  // Top set (max weight) per exercise for this log. Both the
+                  // current and previous logs go through the SAME helper so the
+                  // progression arrow never compares a real top against a
+                  // weight-only "phantom" set (reps null/0) — see topSetByExercise.
+                  const topSets = topSetByExercise(log.sets)
                   // Previous completed log for the same session (for progression arrows)
                   const prevLog = findPrevSessionLog(workoutHistory, log)
-                  const prevTopSets = new Map<string, number>()
-                  if (prevLog) {
-                    for (const s of prevLog.sets ?? []) {
-                      if (s.skipped || !s.weight_kg) continue
-                      const prev = prevTopSets.get(s.exercise_name)
-                      if (!prev || s.weight_kg > prev) prevTopSets.set(s.exercise_name, s.weight_kg)
-                    }
-                  }
+                  const prevTopSets = topSetByExercise(prevLog?.sets)
                   const topSetsArr = [...topSets.entries()].slice(0, 5)
                   const extraExCount = topSets.size > 5 ? topSets.size - 5 : 0
 
@@ -891,7 +881,7 @@ export default function Training() {
                             <div className="mt-2 space-y-0.5">
                               {topSetsArr.map(([name, { weightKg, reps }]) => {
                                 const displayW = isImperial ? Math.round(weightKg * 2.20462 * 10) / 10 : weightKg
-                                const prevW = prevTopSets.get(name)
+                                const prevW = prevTopSets.get(name)?.weightKg
                                 const delta = prevW != null ? weightKg - prevW : null
                                 const isPR = exercisePRs.get(name)?.weightKg === weightKg
                                 return (

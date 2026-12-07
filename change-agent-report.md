@@ -1,5 +1,77 @@
 # Change Agent Report
 
+## Run: 2026-12-07 ([FIX] — area (b) training engine + workout/session flows: history-list progression arrow compares against a phantom (reps-0/null) previous top set)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (all 13 are
+`- [x]`; the only `- [ ]` strings are in the format legend). Proceeded to debugging.
+
+### STEP 1 — Regression guard (all PASS on a clean `git pull --rebase` of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (640 tests, 113 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Bug hunt (rotated off (d))
+Last run was area (d). Recent order: (e),(e),(b),(f),(a),(d),(c),(d). Rotated to
+**(b) training engine + workout/session flows** (only *spot-checked* in the two
+prior runs, not deep-audited). Traced every SCOPE error path through
+`trainingEngine.ts`, `workoutHandlers.ts`, `planHandlers.ts` (updateSession /
+getTraining / AI-refine), `WorkoutSession.tsx`, `WorkoutLogEditor.tsx`,
+`SessionEditor.tsx`, `WorkoutStats.tsx`, `Training/index.tsx`, and the training
+widgets + `detectNewPRs`/`parseRepMidpoint`/`clampSetCount`/`exerciseTrend`/
+`trainingStreak`/`prevSessionLog`/`trainingBurn` utils. Nearly all of it is already
+guarded (write-seam reps/weight clamps, `normalizeExercises`, `clampWeeksTotal`,
+freq/exPerSession/sets clamps, empty-session reject, reps-0 phantom guards on
+`computePRs`/`exercisePRs`/`lastPerfBySession`/`computeExerciseTrend`/`detectNewPRs`/
+`allTimePR`/`lastPerformance`, DST-safe streak, duration/bodyweight burn guards).
+Found the **one remaining unguarded strength-comparison surface**.
+
+### The bug — history-list ↑/↓ progression arrow vs a phantom previous top set
+`src/pages/Training/index.tsx` (workout-history list). For each log it computes the
+top set (max weight) per exercise for the CURRENT log and for the previous
+same-session log (`findPrevSessionLog`), and draws a ↑/↓ arrow from
+`weightKg − prevTopWeight`. The two loops used **different** filter criteria:
+- current `topSets`: `if (s.skipped || !s.weight_kg || !s.reps_actual) continue` — excludes reps null/0
+- previous `prevTopSets`: `if (s.skipped || !s.weight_kg) continue` — **did NOT exclude reps null/0**
+
+A **phantom set** — a weight entered with reps left blank or cleared to 0 — is
+reachable from normal use: the live `WorkoutSession` stores a set completed with a
+weight but reps cleared to 0 as `reps_actual: 0` (reps input is `value={s.reps || ''}`,
+✓ not rep-gated), and tapping ✓ on a weight-only pending row in `WorkoutLogEditor`
+logs `reps_actual: null`. If such a phantom was the **heaviest** set for an exercise
+in the previous session, it became that session's "top weight" on the previous side
+only — so the arrow compared the current real top against a phantom previous top and
+could point the **wrong way** (a regression arrow on a lift that actually improved,
+or vice-versa). This is exactly the reps-0/null phantom UI↔UI desync the agent has
+been systematically closing on every other strength surface; this was the last one.
+
+### The fix (minimum, reuse — matches the established guard pattern)
+- Added `src/utils/topSetByExercise.ts` — a pure helper returning the heaviest
+  **real** working set (`!s.weight_kg || !s.reps_actual` → excluded) per exercise,
+  the same criteria every other strength surface uses.
+- `Training/index.tsx`: both `topSets` (current) and `prevTopSets` (previous) now go
+  through `topSetByExercise(...)`, so the arrow always compares like with like. This
+  also removes the two duplicated inline loops. `prevTopSets.get(name)` is now
+  `{weightKg,reps}` so the delta reads `?.weightKg`. No other behavior changes
+  (current-side criteria were already correct; the PR-highlight and 5-exercise cap
+  are unchanged).
+
+### Tests added
+`tests/unit/topSetByExercise.test.ts` (5 tests): heaviest real set wins; a heavier
+phantom with `reps_actual === null` is excluded (the headline previous-side case that
+old `prevTopSets` would have let win); a heavier phantom with `reps_actual === 0`
+excluded; skipped / null-weight / 0-weight sets excluded; null/undefined/empty → empty
+map.
+
+### STEP 4 — Verify (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (**645** tests, 114 files; +5 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-06 #2 ([AUDIT — NO BUG FOUND] — area (d) onboarding + Settings + reset + data lifecycle)
 
 ### STEP 0 — Requested changes
