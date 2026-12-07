@@ -798,9 +798,37 @@ Ensure every exercise respects the constraints above while maintaining phase-app
       // new count don't inflate "meals eaten"/adherence. Mirrors plan:refineDietWithPrompt
       // and every other diet-write path.
       const refinedMealCount = refinedMeals.length
+      // When the refine CHANGES the meal count, the stored plan-level totals
+      // (calories_target + protein/carbs/fat, generated for the OLD meal set) no longer
+      // match the sum of the new meals — the Diet page header would show the old totals
+      // beside a different-sized plate (e.g. "3000 kcal / 240g protein" over 3 meals that
+      // actually sum to 1800 / 144), a value-shown-doesn't-match-what's-stored desync.
+      // refineDietPlan only swaps foods and keeps each meal's own macros authoritative, so
+      // the correct plan totals are the sums of the refined meals — exactly the invariant
+      // every other diet-write path maintains (generateNutritionPlan derives the totals
+      // from the meals; recalc/check-in scale them together). Recompute + persist the
+      // totals on a count change; leave them byte-identical for the common same-count
+      // food swap. sanitizeCalorieTarget floors to MIN_CALORIE_TARGET and sanitizeMacroGrams
+      // guards 0/non-finite, falling back to the prior stored value so a degenerate sum
+      // can never blank the target.
+      const countChanged = refinedMealCount !== (currentPlan.meal_count as number)
+      const sumOf = (k: 'calories' | 'protein_g' | 'carbs_g' | 'fat_g') =>
+        refinedMeals.reduce((s, m) => s + m[k], 0)
+      const newCalTarget = countChanged
+        ? sanitizeCalorieTarget(sumOf('calories'))
+        : (currentPlan.calories_target as number)
+      const newProtein = countChanged
+        ? (sanitizeMacroGrams(sumOf('protein_g')) || (currentPlan.protein_g as number))
+        : (currentPlan.protein_g as number)
+      const newCarbs = countChanged
+        ? (sanitizeMacroGrams(sumOf('carbs_g')) || (currentPlan.carbs_g as number))
+        : (currentPlan.carbs_g as number)
+      const newFat = countChanged
+        ? (sanitizeMacroGrams(sumOf('fat_g')) || (currentPlan.fat_g as number))
+        : (currentPlan.fat_g as number)
       db.prepare(
-        'UPDATE diet_plans SET meals=?, meal_count=? WHERE user_id=? AND id=(SELECT id FROM diet_plans WHERE user_id=? ORDER BY id DESC LIMIT 1)'
-      ).run([JSON.stringify(refinedMeals), refinedMealCount, userId, userId])
+        'UPDATE diet_plans SET meals=?, meal_count=?, calories_target=?, protein_g=?, carbs_g=?, fat_g=? WHERE user_id=? AND id=(SELECT id FROM diet_plans WHERE user_id=? ORDER BY id DESC LIMIT 1)'
+      ).run([JSON.stringify(refinedMeals), refinedMealCount, newCalTarget, newProtein, newCarbs, newFat, userId, userId])
       clearOrphanedMealCompletions(db, userId, refinedMealCount)
       const saved = db.prepare('SELECT * FROM diet_plans WHERE user_id=? ORDER BY id DESC LIMIT 1').get(userId) as Record<string,unknown>
       const dietPlan = { ...saved, meals: JSON.parse(saved.meals as string) }

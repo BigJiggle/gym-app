@@ -1,5 +1,78 @@
 # Change Agent Report
 
+## Run: 2026-12-07 #2 ([FIX] — area (a) nutrition engine + Diet flows: AI diet-refine that changes the meal count left the plan-level calorie/macro totals stale → Diet header desync)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** (all 13 are
+`- [x]`; the only `- [ ]` strings are in the format legend). Proceeded to debugging.
+
+### STEP 1 — Regression guard (all PASS on a clean `git pull --rebase` of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (645 tests, 114 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Bug hunt (rotated off 12-07's area (b) → area (a))
+Deep-audited the nutrition engine + Diet flows (plus the adjacent check-in/adaptive
+nutrition, shows/date, and DB-schema seams) and ran two empirical probe suites against
+`generateNutritionPlan` (extreme/boundary inputs → no non-finite/negative output; per-meal
+macro sums stay within ±3 of the plan totals) and `calculateAdjustments` (note/delta
+consistency sweep → no stale-note/no-op-delta mismatch). All the classic SCOPE paths
+(clampWeightKg / calcBMR NaN guard, sanitizeCalorieTarget / sanitizeMacroGrams /
+normalizeMeals / clampMealCount, refeed boost, grocery weekly-qty parsing, swap portions,
+countLoggedMeals orphan filtering, unit conversions, `clearOrphanedMealCompletions`) are
+already hardened by prior runs. Found ONE genuine, UI-reachable defect:
+
+**AI diet-refine that changes the meal count leaves the plan totals stale.** The Diet
+page's "AI refine" button calls `plan:applyAIRequest` with `domain:'diet'`; a request
+Claude classifies as `refine_diet` routes to `refineDietPlan` (electron/ipc/planHandlers.ts
+`:777`), which only swaps the `foods` arrays and keeps each meal's own macros authoritative.
+The handler already anticipates that the model can return a **different meal count** — it
+persists the new `meal_count` and calls `clearOrphanedMealCompletions` for it
+(`:800-804`, pre-fix). But the `UPDATE` wrote only `meals` + `meal_count`; it left
+`calories_target`, `protein_g`, `carbs_g`, and `fat_g` at the totals generated for the
+**old** meal set. So a refine that drops meals (e.g. "give me 3 meals instead of 5") stored
+3 meals summing to ~1800 kcal / 144 g protein while the plan row — and therefore the Diet
+page header, the "Today's Intake" calorie-target denominator, and the macro rings — still
+read 3000 kcal / 240 g. A value shown that doesn't match what's stored, i.e. header totals
+that disagree with the sum of the meals actually on the plate: exactly the DB↔UI-desync
+class this routine targets, and a break of the "plan totals == sum of meals" invariant
+every other diet-write path upholds (`generateNutritionPlan` derives the totals from the
+meals; `plan:recalculateMacros` and `checkin:submit` scale meals + header together).
+
+### STEP 3 — Fix
+`electron/ipc/planHandlers.ts` (`plan:applyAIRequest` `refine_diet` branch, ~`:800`): when
+the refine changes the meal count, recompute the four plan-level totals from the
+(authoritative) refined meals and persist them alongside `meals`/`meal_count` — so
+`header == meals sum`, consistent with the invariant every other path maintains. The
+calorie total goes through `sanitizeCalorieTarget` (floors to `MIN_CALORIE_TARGET`) and each
+macro through `sanitizeMacroGrams` with a fallback to the prior stored value, so a
+degenerate sum can never blank the target. The **same-count** food-swap (the common case)
+is left **byte-identical** — the totals are re-written with their existing values, so no
+working path changes. (The sibling handler `plan:refineDietWithPrompt` has the same latent
+gap but is NOT wired to any renderer caller — only `plan:applyAIRequest` is — so it is not a
+reachable defect; left untouched to keep this to one focused, minimal fix and avoid touching
+dead code. Noted here as a lead.)
+
+### STEP 3 — Test
+`tests/unit/applyAIRequestRefineDietCountTotals.test.ts` (2 tests, exercising the REAL
+handler against an in-memory node-sqlite3-wasm DB, mirroring the existing
+`applyAIRequestRefineDietNormalize` harness):
+- a refine that shrinks 5 meals → 3 (each keeping its macros) now stores
+  `calories_target`/`protein_g`/`carbs_g`/`fat_g` equal to the sum of the 3 stored meals
+  (1800/144/144/54), not the stale 3000/240/240/90 — **fails before the fix** (asserted
+  `expected 3000 to be 1800`), passes after;
+- a same-count food swap leaves the totals untouched (3000/240/240/90) — guards against a
+  common-path regression.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (647 tests, +2 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-07 ([FIX] — area (b) training engine + workout/session flows: history-list progression arrow compares against a phantom (reps-0/null) previous top set)
 
 ### STEP 0 — Requested changes
