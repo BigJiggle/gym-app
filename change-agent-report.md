@@ -1,5 +1,84 @@
 # Change Agent Report
 
+## Run: 2026-12-08 #2 ([FIX] — area (e) widgets + localStorage stores: `useWaterLog` load seam didn't mirror its write-seam floor → a corrupt/hand-edited negative `water_ml_<date>` survived and rendered "-1000 ml" / "-33% of goal")
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** — all 13 queued
+items remain checked off (the two `- [ ]` matches are in the doc's format/instructions
+header, not the queue). No backlog work this run; proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (baseline, before any change)
+On a clean `npm ci` (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`) of `master`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (650 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+No regressions to fix. Last run was area (f); recency order put **area (e) widgets +
+localStorage stores** as the least-recently-audited (last code touched 12-05 #2), so
+rotated to (e).
+
+### STEP 2 — Bug found (real, reachable — corrupt/hand-edited localStorage)
+**`useWaterLog`'s load seam only rejected `NaN`, not negative/non-finite values —
+unlike its own write seam and every sibling log store.**
+`src/components/widgets/useWaterLog.ts` (mount/units/date `useEffect`, ~line 9).
+
+The WRITE seam floors water at zero:
+```js
+function addWater(ml: number) {
+  const newVal = Math.max(0, waterMl + ml)   // can never persist a negative
+  ...
+}
+```
+But the LOAD seam only guarded `NaN`:
+```js
+const stored = parseInt(localStorage.getItem(`water_ml_${todayStr}`) ?? '0', 10)
+setWaterMl(isNaN(stored) ? 0 : stored)       // a negative passes straight through
+```
+localStorage is user-editable (explicitly in SCOPE: "corrupted or hand-edited
+localStorage"). A hand-edited `water_ml_<today> = "-1000"` parses to `-1000`, which is
+not `NaN`, so it was loaded verbatim. `WaterWidget` then rendered:
+- `displayCurrent` → **"-1000 ml"**, and
+- `waterPct = Math.min(100, Math.round(-1000/3000*100))` → **"-33% of goal"**,
+
+and the **Reset** button is gated on `waterMl > 0`, so it was **hidden** — the widget
+read wrong with no one-tap way to clear it (it only self-corrects on the next quick-add,
+which `Math.max(0, …)` floors back to 0). This is the identical "load seam must mirror
+the write seam / sanitize corrupt storage" class the prior runs closed for every other
+log store — cardio (`clampCardioMinutes` in `cardioStore.loadInitial`), sleep/posing
+(`sanitizeSleepEntries`/`sanitizePosingEntries` in `competitionLogs.ts`), and the daily
+weigh-in (`parseDailyWeightLog` in `DailyWeighInWidget.tsx`). `useWaterLog` was the one
+store in area (e) still missing it.
+
+### STEP 3 — Fix (minimum, mirrors the write seam)
+Clamp the loaded value to a finite positive, else 0 — exactly the `Math.max(0, …)` floor
+the write seam already enforces:
+```js
+const stored = parseInt(localStorage.getItem(`water_ml_${todayStr}`) ?? '0', 10)
+setWaterMl(Number.isFinite(stored) && stored > 0 ? stored : 0)
+```
+- negative ("-1000") → 0 ✓
+- non-numeric ("abc" → NaN) → 0 ✓ (unchanged behavior)
+- valid ("1250") → 1250 ✓ (shape-preserving)
+
+Scoped to `water_ml_<date>` only. The `water_target_ml` load path was already guarded
+(`if (storedTarget > 0)` → else default), so it was left untouched (no over-reach). No
+upper cap was added for water (unlike cardio's 180 / sleep's 24, it has no natural
+single-value bound and a huge value is already clamped to 100% in the display).
+
+### Tests added
+`tests/unit/useWaterLog.test.ts` (+3, now 7):
+1. corrupt negative stored value ("-1000") → `waterMl` clamped to 0 — **fails before the
+   fix** (loaded -1000), passes after.
+2. non-numeric stored value ("not-a-number") → 0 (documents the preserved NaN behavior).
+3. valid stored value ("1250") → 1250 unchanged (shape-preserving guard).
+
+### Verification (STEP 4) — all PASS
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (653 tests, 116 files; +3 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-08 ([FIX] — area (f) shows/competition + date/week logic: `shows:add` regenerated the diet even when the added show was NOT the new primary → wiped meal customizations)
 
 ### STEP 0 — Requested changes
