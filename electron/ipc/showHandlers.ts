@@ -247,6 +247,17 @@ export function registerShowHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle('shows:add', async (_event, userId: number, data: Record<string, unknown>) => {
     const db = getDb()
+    // The PRIMARY show_date drives the diet's weeks-out (phase + calorie deficit).
+    // Capture it BEFORE the add so the diet is regenerated only when the add
+    // actually MOVES the primary context (a new first show, or a nearer show that
+    // becomes the nearest-upcoming). Adding a LATER, non-primary show leaves the
+    // nearest-upcoming show — and thus the diet's weeks-out — unchanged;
+    // regenerating anyway DELETE+INSERTs the diet_plan and discards the athlete's
+    // meal swaps/reorders for no reason. shows:update / shows:delete already guard
+    // this exact "no needless churn" case via the same before/after comparison.
+    const prevPrimaryDate = (db
+      .prepare('SELECT show_date FROM users WHERE id=?')
+      .get([userId]) as { show_date: string | null } | undefined)?.show_date ?? null
     db.prepare(`
       INSERT INTO shows (user_id, name, show_date, division, federation, notes, is_primary)
       VALUES (?, ?, ?, ?, ?, ?, 0)
@@ -260,11 +271,15 @@ export function registerShowHandlers(ipcMain: IpcMain): void {
     ])
     syncPrimaryToNearest(db, userId)
 
-    // Immediately recalculate diet with the new show context
+    // Recalculate the diet only when the add changed the PRIMARY show_date — the
+    // value weeks-out (and thus phase/calories) is derived from. Adding a show that
+    // does not become the nearest-upcoming keeps the same diet context, so skip the
+    // regeneration that would otherwise discard the user's meal customizations.
     const user = db.prepare('SELECT * FROM users WHERE id=?').get([userId]) as Record<string, unknown> | null
-    if (user?.show_date) {
-      const weeksOut = computeWeeksOut(user.show_date as string)
-      regenerateDietForGoal(db, userId, user.goal as string, weeksOut)
+    const newPrimaryDate = (user?.show_date as string | null) ?? null
+    if (newPrimaryDate && newPrimaryDate !== prevPrimaryDate) {
+      const weeksOut = computeWeeksOut(newPrimaryDate)
+      regenerateDietForGoal(db, userId, user!.goal as string, weeksOut)
     }
 
     return db.prepare('SELECT * FROM shows WHERE user_id=? ORDER BY show_date ASC').all([userId])

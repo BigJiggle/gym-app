@@ -1,5 +1,92 @@
 # Change Agent Report
 
+## Run: 2026-12-08 ([FIX] — area (f) shows/competition + date/week logic: `shows:add` regenerated the diet even when the added show was NOT the new primary → wiped meal customizations)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** — all 13 queued
+items remain checked off. No backlog work this run; proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (baseline, before any change)
+On a clean `npm ci` (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`) of `master`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (647 tests, 115 files)
+- `npx electron-vite build` → PASS
+
+No regressions to fix. Rotated to **area (f) shows/competition + date/week logic**
+(least-recently audited — last touched 2026-12-04; the prior two runs were area (a)
+and (b)).
+
+### STEP 2 — Bug found (real, reachable, data-loss)
+**`shows:add` regenerated the diet plan unconditionally, discarding the athlete's
+meal customizations even when the added show did not change the diet context.**
+`electron/ipc/showHandlers.ts` (`shows:add`, ~lines 248–271 before the fix).
+
+The single `diet_plans` row is generated for the **PRIMARY (nearest-upcoming)**
+show's weeks-out, which drives the phase + calorie deficit (`getPhaseAwareDeficit`
+in `nutritionEngine`). The athlete then customizes that plan — swap a meal's foods
+(`plan:swapMealFood`) or reorder meals (`plan:reorderMeals`) — and those edits are
+persisted back into `diet_plans.meals`.
+
+`shows:add` ran `syncPrimaryToNearest`, then **always** regenerated the diet as long
+as `users.show_date` was set afterwards:
+```js
+syncPrimaryToNearest(db, userId)
+const user = db.prepare('SELECT * FROM users WHERE id=?').get([userId])
+if (user?.show_date) {                              // ← fires for ANY add, not just a primary change
+  const weeksOut = computeWeeksOut(user.show_date)
+  regenerateDietForGoal(db, userId, user.goal, weeksOut)   // DELETE + INSERT diet_plans
+}
+```
+`regenerateDietForGoal` does `DELETE FROM diet_plans` then a fresh `INSERT`, so it
+**wipes the user's meal swaps/reorders**. But adding a **later, non-primary** show
+(e.g. an athlete with a Regional in 2 weeks registering a Nationals 18 weeks out)
+leaves the nearest-upcoming show — and therefore the diet's weeks-out, phase, and
+calories — completely unchanged. The regeneration was pure churn that destroyed the
+athlete's customizations for no reason. Adding multiple shows via the Settings "My
+Shows" UI is a normal, fully reachable action.
+
+This is the exact "no needless churn" class that `shows:update` and `shows:delete`
+were already hardened against (see their before/after-primary comparison and the
+`showUpdateDiet` / `showDeleteDiet` tests). `shows:add` was the remaining
+show-context write path that over-regenerated — the `showDeleteDiet.test.ts` header
+comment even *asserts* "every other show-context change (shows:add, …) already
+regenerates the diet," which was true but unconditional.
+
+### STEP 3 — Fix (minimum, mirrors the sibling handlers)
+In `shows:add`, capture the primary `show_date` **before** the insert, and after
+`syncPrimaryToNearest` regenerate the diet **only when the primary moved**:
+```js
+const prevPrimaryDate = (… SELECT show_date FROM users …)?.show_date ?? null
+// insert the show …
+syncPrimaryToNearest(db, userId)
+const newPrimaryDate = (user?.show_date) ?? null
+if (newPrimaryDate && newPrimaryDate !== prevPrimaryDate) {
+  regenerateDietForGoal(db, userId, user.goal, computeWeeksOut(newPrimaryDate))
+}
+```
+- First show added (no prior primary): `prev=null`, `new=date` → regenerates. ✓
+- Nearer show added (becomes primary): `new !== prev` → regenerates for new context. ✓
+- Later / non-primary (or past) show added: `new === prev` → **skips**, customizations survive. ✓
+
+Identical before/after-primary guard to `shows:update`, so the three show-add paths
+now behave consistently with the rest of the show lifecycle. A compliant first/primary
+add is unaffected.
+
+### Tests added
+`tests/unit/showAddDiet.test.ts` (3 tests, mirrors `showUpdateDiet` / `showDeleteDiet`):
+1. Later non-primary show added → diet row **unchanged** (same `id` /
+   `generated_at_weeks_out`): **fails before the fix** (diet DELETE+INSERT'd → new
+   id), passes after.
+2. Nearer show added → becomes primary → diet **regenerated** for the new weeks-out.
+3. First show added → diet **generated** for its weeks-out.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (650 tests, 116 files; +3 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-07 #2 ([FIX] — area (a) nutrition engine + Diet flows: AI diet-refine that changes the meal count left the plan-level calorie/macro totals stale → Diet header desync)
 
 ### STEP 0 — Requested changes
