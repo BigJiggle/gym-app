@@ -1,5 +1,89 @@
 # Change Agent Report
 
+## Run: 2026-12-09 ([FIX] — area (d) onboarding + Settings + reset + data lifecycle: the reset-merge weigh-in sanitizer `isValidWeighIn` accepted ANY non-empty string as a date, so a corrupt/hand-edited `daily_weight_log` entry with a malformed date survived the data-reset merge — violating the function's own documented "bad date … dropped" contract and leaving garbage in the preserved weigh-in history reset exists to clean)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` Queue has **zero unchecked (`- [ ]`) items** — all queued items
+remain checked off (the only `- [ ]` matches are in the doc's format/instructions header,
+not the queue). No backlog work this run; proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (baseline, before any change)
+On a clean `npm ci` (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`) of `master`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (653 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+No regressions to fix. Last run was area (e); recency order (12-08#2 (e), 12-08 (f),
+12-07#2 (a), 12-07 (b), 12-06#2 (d), 12-06 (c)) put **area (d) onboarding + Settings +
+reset + data lifecycle** among the least-recently-audited (and 12-06#2's (d) was an
+audit-only no-bug run), so rotated to (d).
+
+### STEP 2 — Bug found (real, reachable — corrupt/hand-edited localStorage)
+**`isValidWeighIn` in `src/utils/resetData.ts` did not actually drop bad dates.**
+
+`resetAllData` (the Settings "Reset All Data & Restart Onboarding" action) is documented
+to wipe all app-local data EXCEPT the weigh-in history and water intake, *folding the
+preserved check-in weigh-ins into the daily weight log* so the full history survives.
+`resetLocalData` → `mergeWeighIns` runs every surviving entry through `isValidWeighIn`,
+whose JSDoc explicitly promises: *"Invalid entries (**bad date** / non-finite /
+non-positive weight) are dropped."*
+
+But the implementation's date check was `typeof date === 'string' && date.length > 0`
+(`src/utils/resetData.ts:33`) — it validated only that the date was a **non-empty
+string**, never that it was a real date. So a corrupt / hand-edited `daily_weight_log`
+entry with a malformed-but-non-empty date — `"bad"`, `"2026/01/02"` (wrong separator),
+`"2026-1-2"` (non-canonical), a stray `"2026-01-05T00:00:00Z"` timestamp — has
+`date.length > 0` and (typically) a finite positive weight, so it **passed the guard and
+survived the reset merge**, getting re-persisted into the `daily_weight_log` the reset is
+specifically meant to leave clean. There it can never match a real `en-CA` date lookup
+(so it is dead weight in `DailyWeighInWidget`) and, if the preserved log is ever charted
+or date-parsed, `new Date('bad' + 'T12:00:00')` → Invalid Date / NaN.
+
+**Reachability:** `daily_weight_log` is the app's established "hand-edited / corrupt
+localStorage" surface (the same threat model the 12-05 posing/sleep load-seam clamps and
+the 12-08#2 water load-seam fix all defend). Its two writers (DailyWeighInWidget via
+`localDateStr`, and this reset merge) and the check-in snapshot (`weekly_checkins.check_in_date`,
+TEXT NOT NULL DEFAULT `date('now')`) all emit canonical YYYY-MM-DD, so a malformed date is
+corruption-only — but corruption of this exact key is precisely what the sanitizer's
+contract (and this routine) exists to neutralize, and here it silently failed to.
+
+**Why the gap went unnoticed:** the existing test titled *"drops invalid entries (bad
+date, NaN, non-positive)"* only exercised the **empty-string** case (`{ date: '' }`),
+which `date.length > 0` happens to catch — the malformed-but-non-empty date the docstring
+promises to drop was never tested.
+
+### STEP 3 — Fix (minimum, at the seam; identity for all real data)
+- `src/utils/resetData.ts`: added `WEIGH_IN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/` (the app-wide
+  canonical date convention — matches the Check-In handlers' own date guard) and replaced
+  `isValidWeighIn`'s `date.length > 0` with `WEIGH_IN_DATE_RE.test(date)`. Every real
+  weigh-in (daily or check-in) is a canonical YYYY-MM-DD, so this is an exact identity for
+  all legitimate data and now genuinely honours the documented "bad date … dropped"
+  contract.
+
+### Tests added (`tests/unit/resetData.test.ts`)
+- `drops malformed-but-non-empty dates (not merely empty strings)` — feeds `"bad"`,
+  `"2026/01/02"`, `"2026-1-2"`, and a stray timestamp (all length > 0, finite positive
+  weight); asserts only the one canonical entry survives. **Fails before the fix** (the
+  pre-fix guard kept all four), passes after.
+- `a malformed daily date does not shadow a valid same-logical-day check-in` — a corrupt
+  `"2026-1-9"` daily entry is dropped so the canonical `"2026-01-09"` check-in weight
+  survives (not replaced by garbage).
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (655 tests, +2 new)
+- `npx electron-vite build` → PASS
+
+### Audit coverage this run (for rotation visibility)
+Beyond the fix, deep-read + fuzz-probed broadly and found the rest clean: nutrition engine
+(calorie/macro/meal-distribution across meal 1–20 × snack 0–20 — all finite, meal-sum≈target),
+check-in engine (adjustments, Theil–Sen trend, same-day/duplicate guards), checkin schedule
+(zero/corrupt interval no-hang), show handlers + date logic (`getShowCountdown().weeks` ===
+backend `weeksUntilShow` for 0–120 days out), training engine (all freq × split × exercises/sets
+combos → valid sessions), workout handlers (reps/weight clamps), grocery list parsing, streaks,
+unit conversions, DB schema/migrations. No other reachable defect surfaced.
+
+
 ## Run: 2026-12-08 #2 ([FIX] — area (e) widgets + localStorage stores: `useWaterLog` load seam didn't mirror its write-seam floor → a corrupt/hand-edited negative `water_ml_<date>` survived and rendered "-1000 ml" / "-33% of goal")
 
 ### STEP 0 — Requested changes

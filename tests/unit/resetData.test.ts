@@ -52,6 +52,28 @@ describe('mergeWeighIns', () => {
     expect(mergeWeighIns(daily, [])).toEqual([{ date: '2026-01-01', weight_kg: 80 }])
   })
 
+  it('drops malformed-but-non-empty dates (not merely empty strings)', () => {
+    // These all have length > 0 and a finite positive weight, so the pre-fix
+    // guard (`date.length > 0`) wrongly KEPT them — a corrupt/hand-edited
+    // daily_weight_log entry surviving the reset merge into the preserved history.
+    const daily = [
+      { date: '2026-01-01', weight_kg: 80 },   // valid, kept
+      { date: 'bad', weight_kg: 90 },          // not a date
+      { date: '2026/01/02', weight_kg: 91 },   // wrong separator
+      { date: '2026-1-2', weight_kg: 92 },     // non-zero-padded (non-canonical)
+      { date: '2026-01-05T00:00:00Z', weight_kg: 93 }, // stray timestamp
+    ] as { date: string; weight_kg: number }[]
+    expect(mergeWeighIns(daily, [])).toEqual([{ date: '2026-01-01', weight_kg: 80 }])
+  })
+
+  it('a malformed daily date does not shadow a valid same-logical-day check-in', () => {
+    // A corrupt daily entry must be dropped, leaving the canonical check-in weight
+    // to survive — not silently replaced by garbage.
+    const daily = [{ date: '2026-1-9', weight_kg: 999 }] as { date: string; weight_kg: number }[]
+    const checkins = [{ date: '2026-01-09', weight_kg: 82 }]
+    expect(mergeWeighIns(daily, checkins)).toEqual([{ date: '2026-01-09', weight_kg: 82 }])
+  })
+
   it('handles empty inputs', () => {
     expect(mergeWeighIns([], [])).toEqual([])
   })

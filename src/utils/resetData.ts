@@ -13,6 +13,13 @@ const WEIGHT_LOG_KEY = 'daily_weight_log'
 const WATER_TARGET_KEY = 'water_target_ml'
 const WATER_LOG_PREFIX = 'water_ml_'
 
+// A valid weigh-in date is a canonical YYYY-MM-DD string — the exact form every
+// write seam produces (localDateStr for daily weigh-ins; weekly_checkins.check_in_date
+// is TEXT NOT NULL DEFAULT (date('now'))) and the form the rest of the app parses as
+// `new Date(date + 'T12:00:00')`. Used to validate entries folded into the preserved
+// weigh-in history on reset. Mirrors the checkin handlers' own date guard.
+const WEIGH_IN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
 /**
  * localStorage keys that survive a data reset: the weigh-in history and the
  * water intake logs/target. Everything else is app-local data that gets wiped.
@@ -30,7 +37,14 @@ function isValidWeighIn(w: unknown): w is WeighIn {
   const { date, weight_kg } = w as Record<string, unknown>
   return (
     typeof date === 'string' &&
-    date.length > 0 &&
+    // Require a canonical YYYY-MM-DD date, not merely a non-empty string. A
+    // corrupt / hand-edited daily_weight_log entry with a malformed date (e.g.
+    // "bad", "2026/01/02", a stray timestamp) would otherwise pass `date.length > 0`
+    // and SURVIVE the reset merge — persisting indefinitely in the "preserved"
+    // weigh-in history this function exists to clean, where it can never match a
+    // real date lookup and, if ever charted, parses to an Invalid Date. This makes
+    // the implementation actually honour its documented "bad date … dropped" contract.
+    WEIGH_IN_DATE_RE.test(date) &&
     typeof weight_kg === 'number' &&
     Number.isFinite(weight_kg) &&
     weight_kg > 0
