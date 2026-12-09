@@ -1,5 +1,90 @@
 # Change Agent Report
 
+## Run: 2026-12-09 #2 ([AUDIT — NO BUG FOUND] — area (c) check-in + Progress + adaptive nutrition)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (the two `- [ ]`
+matches are the format-documentation lines in the header, not queue entries — all
+13 real queue items remain checked off). Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (655 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall
+binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Bug hunt (area (c): check-in + Progress + adaptive nutrition)
+Rotated off the last run's area (d). Recent coverage newest→oldest was
+d, e, f, a, b, d(audit), c — so (c) was the least-recently-exercised adaptive
+area. Traced every SCOPE error path across the check-in / Progress / adaptive
+nutrition surface deeply:
+
+- **`electron/services/checkinEngine.ts`** — `parseAdjustments` (malformed /
+  non-JSON / non-object `adjustments` cell → safe defaults, no `.notes.map` crash);
+  `clampCheckinWeightKg` (30–300 kg write-seam clamp, null on ≤0/non-finite);
+  `weeksBetweenDates` / `weightTrend` / `weightTrendPct` (Theil–Sen median,
+  noon-anchored dates, same-day `dx<=0` pairs skipped so a duplicate weigh-in can't
+  divide by zero → Infinity, `bodyweight<=0` guard, null when <2 priors);
+  `calculateAdjustments` (cut/recomp branches, stall-note retraction under low
+  recovery, no first-check-in false stall via `(previous || usingTrend)` guard).
+- **`electron/ipc/checkinHandlers.ts`** — `checkin:submit` / `submitMissed` /
+  `update` / `history` / `latest` / `nextAllowed`: write-seam weight clamp on all
+  three write paths; one-weigh-in-per-day duplicate guards (submit same-day, missed
+  dupe, update clash); date-ordered `previous`/trend window (not insertion id) so a
+  retroactive fill can't feed a backwards signal; `week_number` renumber on a
+  date-changing edit; `check_in_date` NOT-NULL-safe field filter; meal rescale
+  through `normalizeMeals` with `MIN_CALORIE_TARGET`-floored ratio (no NaN/Infinity
+  meal macros); macro weight via `clampWeightKg`.
+- **`electron/ipc/progressHandlers.ts`** — `progress:entries` (ORDER BY
+  week_number ASC, scoped `WHERE user_id`), photo add/list.
+- **`electron/ipc/mealCompletionHandlers.ts`** — `getCompletions` range SQL
+  (`date>=? AND date<=?`, user-scoped); `clearOrphanedMealCompletions` purges only
+  `date>=today`.
+- **`src/pages/CheckIn/index.tsx`** — training + diet adherence auto-fill
+  (`Math.max(1, …)` expected-count floors → no divide-by-zero; diet `actual` counted
+  through `countLoggedMealsInRange` so mid-week meal-count reductions don't inflate
+  it); success Show-Day Projection (fractional `weeksToShow` for math, canonical
+  `getShowCountdown().weeks` for the label; `weeksToShow<=0`/`rate===null` early
+  returns); edit/missed-slot flows; locked/success/empty states.
+- **`src/pages/Progress/index.tsx`** — stats, Weight Trend + show projection
+  (`showActive` via `getShowCountdown().isPast`, not the stale `weeksToShow!==null`
+  gate), Measurement Changes (1-week floor on weekly rate), YMCA body-composition
+  estimate (3–60% clamp, weight≥30 kg → no div-by-zero), 8-week diet consistency
+  (calendar-day Monday arithmetic, `target>0` guard), Wellness trends.
+- **Utilities** — `weeklyRate.ts` (≥1-week span floor, finite guards, null on
+  thin history), `weeksTracked.ts` (first→last span, not row count),
+  `targetWeight.ts` (NaN/"0"/non-numeric → null), `mealCompletions.ts`
+  (orphan-safe counts), `dates.getShowCountdown` (local-midnight, isPast),
+  `checkinSchedule.ts` (renderer + electron copies identical; `interval<=0`→0 so no
+  infinite `addMissedFrom` loop; day-of-week re-align guards capped at 7).
+- **Charts** — `WeightChart` (projected-series seed for `connectNulls`, empty-state
+  guard), `MeasurementsChart` (≥2-point availability filter, min-1-series toggle).
+- **Dashboard widgets** — `CheckinFeedbackWidget`, `RecentCheckinsWidget`,
+  `WeeklyScorecardWidget` (orphan-safe meal counts, `outOf>0` pill guard),
+  `PrepPaceWidget`, `PrepGuidanceWidget` (try/catch + `Array.isArray` on milestone
+  localStorage), `QuickStatsWidget`, `ConditionWidget` (sanitized `condition_log`),
+  and the `competitionLogs` load-seam sanitizers.
+- **`src/store/planStore.ts`** — `submitCheckin` optimistic prepend (newest row =
+  highest week_number/latest date, so newest-first order holds) + diet-plan cascade
+  reload; `loadCheckinHistory` parallel history/latest fetch.
+
+### Result — no real, reachable defect found
+Every error path in SCOPE (empty/first-run states, extreme/negative/NaN inputs,
+duplicate same-day entries, corrupt/hand-edited rows, unit-conversion edges,
+timezone/date-boundary math, unguarded division, DB↔UI desync) is already guarded
+at its seam with the clamp/sanitize/parse patterns established over prior runs, each
+backed by a unit test. This area has been hardened fix-by-fix across many runs and
+is currently clean. Per STEP 5, recording the audit rather than fabricating a fix
+or "fixing" correct code.
+
+### Verification (unchanged / all PASS)
+No code changed this run. tsc clean · 655 tests pass · build green. Working tree
+clean apart from this report entry.
+
+---
+
 ## Run: 2026-12-09 ([FIX] — area (d) onboarding + Settings + reset + data lifecycle: the reset-merge weigh-in sanitizer `isValidWeighIn` accepted ANY non-empty string as a date, so a corrupt/hand-edited `daily_weight_log` entry with a malformed date survived the data-reset merge — violating the function's own documented "bad date … dropped" contract and leaving garbage in the preserved weigh-in history reset exists to clean)
 
 ### STEP 0 — Requested changes
