@@ -1,5 +1,93 @@
 # Change Agent Report
 
+## Run: 2026-12-10 ([AUDIT — NO BUG FOUND] — area (b) training engine + workout/session flows)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (the only `- [ ]`
+matches are the format-documentation lines in the header; all real queue items
+remain checked off). Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (655 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall
+binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Bug hunt (area (b): training engine + workout/session flows)
+Rotated to the least-recently-audited area. Recent coverage newest→oldest was
+c, d, e, f, a, b — so (b) was the longest since last exercised. Traced every
+SCOPE error path across the training-engine / workout-session surface deeply:
+
+- **`electron/services/trainingEngine.ts`** — `generateTrainingPlan` numeric
+  input guards (`training_frequency` → finite/clamped 2–6; `exercises_per_session`,
+  `sets_per_exercise`, `max_sets_per_exercise` → finite/positive else `undefined`
+  so builders apply their own defaults, closing the `?? default` + HTML-`min`
+  gaps); `normalizeExercises` (null/non-object/non-JSON entry → dropped, string
+  `name` guaranteed); `clampWeeksTotal` / `computeWeeksTotal` (untrusted AI
+  weeks_total → [1,16]); `getSets`/`getRepRange`/`getRIR`; split builders all
+  floor group counts (`Math.max(1, …)`, `rotateOne` preserves length).
+- **`electron/ipc/workoutHandlers.ts`** — `sanitizeReps` / `sanitizeWeightKg`
+  (null/undefined → NULL; non-finite → NULL; clamp 0–9999) applied at ALL three
+  write seams (`logSet`, `updateSet`, `saveSetsBatch`); `workout:start` local-date
+  (not UTC); `workout:history` limit guard (`>0` else 200); `undefined`→NULL
+  coercion on updateSet bindings.
+- **`src/pages/Training/WorkoutSession.tsx`** — `clampSetCount` (1–20, no OOM / no
+  zero-row dead exercise) + `parseRepMidpoint` on set seed; kg↔display unit
+  conversion symmetric on seed and save; reps-0/weight-0 phantom guard on
+  `lastPerformance`/`allTimePR`; `detectNewPRs` requires a prior all-time best;
+  double-submit guarded via `saving`; bodyweight-0 sets excluded from volume.
+- **`src/pages/Training/WorkoutStats.tsx`** — `computePRs` / `computeExerciseProgression`
+  / `trackableExercises` / tonnage / muscle-set all use the falsy `!reps_actual` +
+  `!weight_kg` phantom guard; adherence division floored (`Math.max(1, planned)`
+  on the calendar, `planned>0` ternary on the bar chart); Epley e1RM; month-nav
+  clamp; empty-state guards.
+- **`src/pages/Training/WorkoutLogEditor.tsx` / `SessionEditor.tsx`** —
+  `clampSetCount` on pending-row build; kg↔display conversion symmetric; emptied
+  field → `undefined` → NULL at the seam; `plan:updateSession` rejects a zero-exercise
+  save (`EMPTY_SESSION`) so no uncompletable/div-by-zero session can be persisted.
+- **Utilities** — `detectNewPRs`, `computeExerciseTrend`, `topSetByExercise`,
+  `findPrevSessionLog` (null `session_id` on both sides → no phantom same-session
+  match after a plan regen), `parseRepMidpoint` (unknown/number/malformed-range →
+  finite, never NaN), `clampSetCount`, `weeklySessionProgress` (planned-session
+  derivation, noon-anchored DOW), `trainingStreak` (in-progress week never breaks
+  the streak), `trainingBurn` (`MAX_SESSION_MINUTES` cap on left-open spans,
+  non-positive/non-finite duration & bodyweight skipped, shared bodyweight source
+  so the two kcal widgets agree) — all guarded and each backed by a unit test.
+- **Training widgets** — `TodaysSessionWidget` (reps-0 phantom guard on last-perf /
+  today-PR; first-ever lift announced as a PR is INTENTIONAL and locked by
+  `todaysSessionWidgetRepsZeroPR.test.tsx`, so NOT changed), `TrainingVolumeWidget`
+  (empty-week guard, phantom guards, shared bodyweight), `SessionsWeekWidget`
+  (scheduled-dates division guarded, `null` when none scheduled).
+- **`electron/ipc/planHandlers.ts`** training paths — `plan:getTraining` /
+  `getSessions` normalize at the read seam; `regenerateAll` / `startupRefresh` /
+  `applyAIRequest` / `refineWorkoutWithPrompt` apply `clampWeeksTotal` +
+  `maxSetsOverride` sanitization + empty-session filtering. The raw
+  `JSON.parse(currentPlan)` when building the Claude *input* in the two refine
+  handlers is a deliberate, consistent pattern — the diet refine
+  (`refineDietWithPrompt`) reads its current plan exactly the same way; hardening
+  (`normalizeMeals`/`normalizeExercises`) is applied to untrusted MODEL OUTPUT and
+  to the renderer read seam, not to the current-plan-for-prompt read — so this is
+  not an asymmetry/defect.
+
+### Result — no real, reachable defect found
+Every SCOPE error path on the training surface (empty/first-run/no-plan states,
+extreme/negative/NaN/huge inputs, reps-0 "phantom" sets, double-submit, corrupt /
+hand-edited `exercises` cells, kg/lb unit edges, timezone/week-rollover date math,
+unguarded division, DB↔UI / UI↔UI desync) is already guarded at its seam with the
+clamp/sanitize/parse/phantom-guard patterns established over prior runs, each
+backed by a unit test. One candidate UI↔UI divergence (the dashboard announcing a
+first-ever lift as a "New PR Today" while the completion screen does not) was
+investigated and found to be **intentional and test-locked**, not a defect — so it
+was deliberately left unchanged rather than "fixed." Per STEP 5, recording the
+audit rather than fabricating a fix or altering correct code.
+
+### STEP 4 — Verification (report-only change; no source modified)
+- `npx tsc --noEmit` → PASS · `npm test` → PASS (655) · `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-09 #2 ([AUDIT — NO BUG FOUND] — area (c) check-in + Progress + adaptive nutrition)
 
 ### STEP 0 — Requested changes
