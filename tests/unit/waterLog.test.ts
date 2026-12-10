@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { nextWaterMl, displayWaterMl } from '../../src/utils/water'
+import { nextWaterMl, displayWaterMl, clampWaterMl, WATER_MAX_ML } from '../../src/utils/water'
 
 // Regression guard for the Diet-page water tracker silently corrupting the ml value
 // the Dashboard widget logs into the shared `water_ml_<date>` localStorage key.
@@ -63,5 +63,40 @@ describe('displayWaterMl — shows the true stored ml, not a glass-rounded value
     expect(displayWaterMl(Number('not-a-number'))).toBe(0)
     expect(displayWaterMl(-100)).toBe(0)
     expect(displayWaterMl(Infinity)).toBe(0)
+  })
+})
+
+// ── Upper-bound clamp: the shared `water_ml_<date>` key is capped at the app's
+// existing 20-glass ceiling (WATER_MAX_ML = 5000) on EVERY seam. The Dashboard
+// write/load seams and the Diet load/display seams historically lacked it, so a
+// value above the cap (repeated Dashboard +oz taps, or a corrupt/hand-edited cell)
+// rendered absurd ("1000000.0 L") and desynced the Diet "+1 glass" tap down to 5000.
+describe('clampWaterMl — shared [0, WATER_MAX_ML] clamp for every water seam', () => {
+  it('caps a value above the 20-glass ceiling at WATER_MAX_ML (5000)', () => {
+    expect(clampWaterMl(999999)).toBe(WATER_MAX_ML)
+    expect(clampWaterMl(5001)).toBe(5000)
+    expect(clampWaterMl(10406)).toBe(5000) // ~11 Dashboard +32oz taps
+  })
+
+  it('passes an in-range value through unchanged (rounded to whole ml)', () => {
+    expect(clampWaterMl(237)).toBe(237)
+    expect(clampWaterMl(3000)).toBe(3000)
+    expect(clampWaterMl(5000)).toBe(5000)
+    expect(clampWaterMl(1250.4)).toBe(1250)
+  })
+
+  it('reads a non-finite / non-positive (corrupt) value as 0', () => {
+    expect(clampWaterMl(NaN)).toBe(0)
+    expect(clampWaterMl(-1000)).toBe(0)
+    expect(clampWaterMl(0)).toBe(0)
+    expect(clampWaterMl(Infinity)).toBe(0)
+    expect(clampWaterMl('not-a-number')).toBe(0)
+  })
+})
+
+describe('displayWaterMl — now also caps at WATER_MAX_ML', () => {
+  it('caps an over-ceiling stored value instead of rendering an absurd label', () => {
+    expect(displayWaterMl(999999)).toBe(WATER_MAX_ML)
+    expect(displayWaterMl(6000)).toBe(5000)
   })
 })

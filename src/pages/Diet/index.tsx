@@ -17,7 +17,7 @@ import TabWidgetZone from '../../components/widgets/TabWidgetZone'
 import { NUTRITION_WIDGET_META, nutritionWidgetStore } from '../../components/widgets/tabWidgets'
 import { FOODS } from '../../data/foods'
 import { localDateStr } from '../../utils/dates'
-import { nextWaterMl, displayWaterMl } from '../../utils/water'
+import { nextWaterMl, displayWaterMl, clampWaterMl } from '../../utils/water'
 import { cardioMinutesOn, nextCardioLog } from '../../utils/cardio'
 import { foodLabelToExclusionId } from '../../utils/foodId'
 import { applyRefeedToMeals } from '../../utils/refeed'
@@ -79,7 +79,10 @@ export default function Diet() {
   const ML_PER_GLASS = 250
   const [waterGlasses, setWaterGlasses] = useState<number>(() => {
     const ml = parseInt(localStorage.getItem(`water_ml_${localDateStr()}`) ?? '0', 10)
-    return Math.round((isNaN(ml) ? 0 : ml) / ML_PER_GLASS)
+    // Clamp the shared ml value to [0, WATER_MAX_ML] before deriving glasses so a
+    // corrupt / hand-edited (or legacy over-cap) water_ml_<date> can't render
+    // hundreds of glasses; mirrors displayWaterMl and the Dashboard load seam.
+    return Math.round(clampWaterMl(ml) / ML_PER_GLASS)
   })
   // The TRUE stored ml (shared with the Dashboard, which logs non-250 multiples via
   // its oz quick-adds). Tracked separately from the rounded glass count so the ml

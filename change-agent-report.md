@@ -1,5 +1,79 @@
 # Change Agent Report
 
+## Run: 2026-12-10 #2 ([FIX] — area (e) widgets + localStorage stores: the shared `water_ml_<date>` key was capped at the 20-glass (5000 ml) ceiling by the Diet tracker's write seam but UNBOUNDED by the Dashboard write/load seams and the Diet load/display seams)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all entries are
+checked off. Proceeded to the bug hunt. (Last run was area (b), no bug found;
+rotated to area (e) widgets + localStorage stores.)
+
+### STEP 1 — Regression guard
+Clean on a fresh pull of `master` (`npm ci` with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`):
+- `npx tsc --noEmit` → PASS
+- `npm test` → PASS (655 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+### STEP 2 — Bug found (area (e) widgets + localStorage stores)
+**Real, reachable water-log seam inconsistency → data-loss desync + absurd display.**
+
+The daily water amount lives in the localStorage key `water_ml_<date>`, shared by
+two surfaces:
+- **Diet page** — tracks whole 250 ml "glasses"; its write seam is
+  `nextWaterMl(stored, delta, 250, 20)` which clamps the result to
+  **[0, 20×250 = 5000 ml]**.
+- **Dashboard `WaterWidget`** (via `useWaterLog`) — logs arbitrary ml (its oz
+  quick-adds persist 237/355/473/946 ml).
+
+Every sibling log store (cardio 180 min, sleep 24 h, posing 120 min) and the
+daily weigh-in (30–300 kg) clamps its value on BOTH the write and load seams. The
+2026-12-08 #2 fix added only the **floor** (`Math.max(0, …)`) to `useWaterLog` and
+left the **ceiling** off — so the Dashboard write seam (`addWater`) and all four
+load/display seams had no upper bound, while the Diet write seam (`nextWaterMl`)
+did. Two reachable consequences:
+
+1. **Data-loss desync (normal use).** Tapping the Dashboard's `+32oz` (946 ml)
+   button ~11× stored ~10,406 ml (no cap). Opening the Diet tracker and tapping
+   `+1 glass` ran `nextWaterMl(10406, +1, 250, 20)` → `min(5000, 10656)` = **5000**
+   — so the "add" button SNAPPED the stored water DOWN by ~5.4 L.
+2. **Absurd display (corrupt / hand-edited localStorage — explicitly in SCOPE).**
+   A `water_ml_<date>` of `999999` survived every load seam and rendered
+   "1000000.0 L" (Dashboard) / "4000 glasses" (Diet). (The progress-bar % was
+   already `Math.min(100, …)`, so only the raw ml/glass figure was wrong.)
+
+### STEP 3 — Fix (minimal, one shared clamp routed through every seam)
+Mirrors the cardio-store pattern (one `clampCardioMinutes` through all three seams):
+- `src/utils/water.ts`: added `WATER_MAX_ML = 20 * 250` (the app's existing Diet
+  ceiling) and `clampWaterMl(value)` → whole ml in `[0, WATER_MAX_ML]`, with a
+  non-finite / non-positive value reading as 0. Routed `displayWaterMl` through it
+  (so the ml label can't exceed the cap). `nextWaterMl` already capped at 5000 with
+  its default args — unchanged.
+- `src/components/widgets/useWaterLog.ts`: both the load seam (`useEffect`) and the
+  write seam (`addWater`) now go through `clampWaterMl` (was floor-only).
+- `src/pages/Diet/index.tsx`: the `waterGlasses` load initializer clamps the ml
+  through `clampWaterMl` before dividing into glasses (the `waterMl` initializer
+  already uses `displayWaterMl`, now capped).
+
+Any in-range value (≤ 5000 ml — above both the 3000 ml metric and 3785 ml imperial
+default targets) is unchanged, so no legitimate hydration tracking is affected.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (**661 tests**, +6 new)
+- `npx electron-vite build` → PASS
+
+### Tests added
+- `tests/unit/waterLog.test.ts`: `clampWaterMl` cap/passthrough/round/reject-garbage
+  (+ a `displayWaterMl` over-ceiling cap) — 5 new.
+- `tests/unit/useWaterLog.test.ts`: load seam clamps a stored 999999 → 5000;
+  `addWater` repeated +946 taps cap at 5000 — 2 new (−1 net counted in the +6).
+
+### Files changed
+- `src/utils/water.ts`, `src/components/widgets/useWaterLog.ts`,
+  `src/pages/Diet/index.tsx`, `tests/unit/waterLog.test.ts`,
+  `tests/unit/useWaterLog.test.ts`, `change-agent-report.md`.
+
+---
+
 ## Run: 2026-12-10 ([AUDIT — NO BUG FOUND] — area (b) training engine + workout/session flows)
 
 ### STEP 0 — Requested changes

@@ -55,4 +55,26 @@ describe('useWaterLog', () => {
     const { result } = renderHook(() => useWaterLog('metric'))
     expect(result.current.waterMl).toBe(1250)
   })
+
+  // Upper-bound seam: the Diet tracker caps water at the 20-glass (5000 ml)
+  // ceiling, but the Dashboard write/load seams had no ceiling — so repeated +oz
+  // quick-adds (or a corrupt/hand-edited cell) could store an over-cap value that
+  // rendered absurd ("1000000.0 L") and desynced the shared key.
+  it('clamps an over-ceiling stored water value to 5000 on load', () => {
+    localStorage.setItem(`water_ml_${TODAY}`, '999999')
+    const { result } = renderHook(() => useWaterLog('metric'))
+    expect(result.current.waterMl).toBe(5000)
+  })
+
+  it('addWater never exceeds the 5000 ml ceiling (repeated +946 oz taps)', () => {
+    const { result } = renderHook(() => useWaterLog('metric'))
+    act(() => result.current.addWater(946))
+    act(() => result.current.addWater(946))
+    act(() => result.current.addWater(946))
+    act(() => result.current.addWater(946))
+    act(() => result.current.addWater(946))
+    act(() => result.current.addWater(946)) // 5676 → capped
+    expect(result.current.waterMl).toBe(5000)
+    expect(localStorage.getItem(`water_ml_${TODAY}`)).toBe('5000')
+  })
 })
