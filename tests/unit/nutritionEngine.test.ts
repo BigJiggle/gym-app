@@ -579,5 +579,31 @@ describe('nutritionEngine — meal prep style affects food selection', () => {
         expect(m.protein_g).toBeGreaterThanOrEqual(0)
       }
     })
+
+    it('buildMealsPublic with a non-finite / out-of-range snack_count does not zero out the plan', () => {
+      // The AI applyAIRequest regenerateDiet path calls buildMealsPublic with the
+      // stored snack_count read RAW (`(user.snack_count as number) ?? 0`). That path
+      // writes snack_count straight from untrusted model output, and its NUMERIC_BOUNDS
+      // clamp only runs when the value is already `typeof === 'number'` — so a
+      // non-numeric snack_count (a string, or a hand-edited DB cell) lands unclamped and
+      // reaches the engine as-is. BEFORE the fix a non-finite snackCount made
+      // `mainCount = mealTemplates.length - snackCount` NaN and `perMainCal` 0, zeroing
+      // EVERY meal's calories/macros; the handler then persisted calories_target=0 and 0g
+      // macros (a 0-kcal plan that divides-by-zero in every adherence widget). A negative
+      // snack_count inflated mainCount instead and under-portioned every meal. Each of
+      // these bad values must still yield a real ~2400 kcal plan (snacks resolve to 0).
+      for (const badSnack of [NaN, 'a few', null, -3, undefined] as unknown[]) {
+        const meals = buildMealsPublic(2400, 180, 200, 72, clampMealCount(4), 'omnivore', [], [], 'medium', badSnack as number)
+        expect(meals.length).toBeGreaterThanOrEqual(4)
+        const totalCal = meals.reduce((s, m) => s + m.calories, 0)
+        expect(Number.isFinite(totalCal), `total calories finite for snack=${String(badSnack)} (${totalCal})`).toBe(true)
+        // Must not collapse to a 0-kcal plan (NaN/string case) or badly under-portion (negative case).
+        expect(totalCal, `total calories ~2400 for snack=${String(badSnack)} (${totalCal})`).toBeGreaterThan(2000)
+        for (const m of meals) {
+          expect(Number.isFinite(m.calories), `calories finite (${m.calories})`).toBe(true)
+          expect(Number.isFinite(m.protein_g), `protein_g finite (${m.protein_g})`).toBe(true)
+        }
+      }
+    })
   })
 })

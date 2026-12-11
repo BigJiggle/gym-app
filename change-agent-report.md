@@ -1,5 +1,76 @@
 # Change Agent Report
 
+## Run: 2026-12-11 ([FIX] — area (a) nutrition engine + Diet flows: `buildMeals` did not clamp `snack_count`, so the AI applyAIRequest regenerateDiet path could zero out the entire diet plan)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue entries
+are checked off. Proceeded to the bug hunt. (Last two runs were area (e) widgets and
+area (b) training; rotated to the least-recently-audited area (a) nutrition engine +
+Diet flows.)
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (661 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+### STEP 2 — Bug found (area (a): nutrition engine + Diet flows)
+**Unguarded `snack_count` at the `buildMeals` seam → the AI diet-regen path can
+persist a 0-kcal, 0-g-macro plan (DB↔UI desync + divide-by-zero in adherence widgets).**
+
+`buildMeals` (the shared meal builder) resolved snacks with a bare
+`const snackCount = snack_count ?? 0`. `??` only guards null/undefined — a non-finite
+(NaN) or out-of-range snack_count flows straight through. The consequences in
+`buildMeals`:
+- a non-finite `snackCount` makes `mainCount = mealTemplates.length - snackCount` NaN,
+  so `perMainCal = mainCount > 0 ? … : 0` evaluates to **0** → EVERY meal gets
+  `calories: 0` and `protein_g/carbs_g/fat_g: 0`;
+- a negative `snackCount` inflates `mainCount` and under-portions every meal.
+
+Why `generateNutritionPlan` is safe but this isn't: `generateNutritionPlan` pre-resolves
++ clamps snack_count into `resolvedSnackCount` (0–20) BEFORE calling `buildMeals`, and the
+user create/update seams clamp via `clampSnackCount`. But `buildMealsPublic` is ALSO
+reached by `plan:applyAIRequest`'s `regenerateDiet` branch (`planHandlers.ts:1046`), which
+passes `(updatedUser.snack_count as number) ?? 0` **raw** — while `meal_count` right beside
+it (line 1051) uses `clampMealCount`. That AI path writes `snack_count` straight from
+untrusted model output (`settingChanges`), and its `NUMERIC_BOUNDS` clamp
+(`planHandlers.ts:894`) only runs `if (typeof v === 'number')` — so a non-numeric
+snack_count (a string, e.g. `"a few"`, or a hand-edited/corrupt SQLite cell — both in
+SCOPE) is stored unclamped and reaches `buildMeals` as-is. The handler then sums the
+zeroed per-meal values and writes `calories_target = 0` + 0-g macros back to `diet_plans`
+(`planHandlers.ts:1076`) — a persistent 0-kcal plan that both shows the athlete a 0-kcal/0-g
+target and divides-by-zero in every meal-adherence widget (`eaten / 0 → NaN%`).
+
+### STEP 3 — Fix (minimal, one clamp at the shared seam)
+`electron/services/nutritionEngine.ts` — `buildMeals`: replaced
+`const snackCount = snack_count ?? 0` with a finite 0–20 coercion that mirrors
+`clampSnackCount` / `resolvedSnackCount`:
+```ts
+const rawSnackCount = Math.round(Number(snack_count))
+const snackCount = Number.isFinite(rawSnackCount) ? Math.max(0, Math.min(20, rawSnackCount)) : 0
+```
+Chosen at `buildMeals` (not only the call site) so EVERY `buildMealsPublic` caller is
+covered. It is a no-op for all already-valid inputs (`generateNutritionPlan` pre-clamps to
+0–20; valid user counts are 0–20), so no legitimate plan changes; `snackCount` is now used
+consistently by both `getMealTemplates` and the `mainCount` math.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (**662 tests**, +1 new)
+- `npx electron-vite build` → PASS
+
+### Tests added
+- `tests/unit/nutritionEngine.test.ts`: `buildMealsPublic with a non-finite / out-of-range
+  snack_count does not zero out the plan` — asserts that `NaN`, `'a few'`, `null`, `-3`, and
+  `undefined` snack_count all still yield a ~2400 kcal plan with finite per-meal
+  calories/macros (fails pre-fix: NaN/string → total 0 kcal; −3 → badly under-portioned).
+
+### Files changed
+- `electron/services/nutritionEngine.ts`, `tests/unit/nutritionEngine.test.ts`,
+  `change-agent-report.md`.
+
+---
+
 ## Run: 2026-12-10 #2 ([FIX] — area (e) widgets + localStorage stores: the shared `water_ml_<date>` key was capped at the 20-glass (5000 ml) ceiling by the Diet tracker's write seam but UNBOUNDED by the Dashboard write/load seams and the Diet load/display seams)
 
 ### STEP 0 — Requested changes

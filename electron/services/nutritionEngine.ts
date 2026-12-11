@@ -361,7 +361,20 @@ function buildMeals(
   const restrictionAliases = restrictionsToAliasKeys(dietary_restrictions ?? [])
   const allExclusions = [...(food_exclusions ?? []), ...restrictionAliases]
   const allPreferences = food_preferences ?? []
-  const snackCount = snack_count ?? 0
+  // Resolve + clamp snack_count defensively at the shared meal-building seam. Most
+  // callers pre-clamp (generateNutritionPlan's resolvedSnackCount; user:create/update
+  // via clampSnackCount), but buildMealsPublic is ALSO reached by the AI applyAIRequest
+  // regenerateDiet path, which reads user.snack_count raw. That path writes snack_count
+  // straight from untrusted model output, and its NUMERIC_BOUNDS clamp only runs when the
+  // value is already `typeof === 'number'` — so a non-numeric snack_count (a string, or a
+  // hand-edited DB cell) is stored unclamped and arrives here as-is. A non-finite snackCount
+  // makes `mainCount = mealTemplates.length - snackCount` NaN and `perMainCal` 0, zeroing
+  // EVERY meal's calories/macros; the handler then persists calories_target=0 + 0g macros
+  // (a 0-kcal plan that divides-by-zero in every adherence widget). A negative value inflates
+  // mainCount and under-portions every meal. Coerce to a finite 0–20 count (mirrors
+  // clampSnackCount / resolvedSnackCount); a no-op for any already-valid input.
+  const rawSnackCount = Math.round(Number(snack_count))
+  const snackCount = Number.isFinite(rawSnackCount) ? Math.max(0, Math.min(20, rawSnackCount)) : 0
   const mealTemplates = getMealTemplates(mealCount, snackCount, dietary_preference, allExclusions, culture_pref ?? 'any', allPreferences)
 
   // On very low-calorie plans (e.g. 1200 kcal min) a fixed 200 kcal snack can exceed
