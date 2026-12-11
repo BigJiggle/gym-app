@@ -1,5 +1,87 @@
 # Change Agent Report
 
+## Run: 2026-12-11 #2 ([AUDIT — NO BUG FOUND] — area (f) shows/competition + date/week logic)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — every queue entry is
+checked off. Proceeded to the bug hunt. Rotated to area (f) (the least-recently-audited
+area — last audited 2026-12-08; the prior runs cycled (a) 12-11, (e) 12-10 #2, (b) 12-10,
+(c) 12-09 #2, (d) 12-09).
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (662 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+### STEP 2 — Bug hunt (area (f): shows/competition + date/week logic) — NO REAL BUG FOUND
+Deep-audited the entire area and traced every SCOPE error path; all are already guarded.
+Did NOT fabricate a fix. What I read and verified:
+
+- **Date/week utilities** (`src/utils/dates.ts`, `electron/services/showDates.ts`):
+  `localDateStr`/`parseLocalDate`/`addDays`/`weekStartMonday*` all use local-noon or
+  calendar-day arithmetic (DST-/UTC-immune, as documented + covered by `weekStartDst`).
+  `getShowCountdown` clamps `totalDays ≥ 0` and exposes `isPast` separately (the
+  past-show "SHOW DAY! forever" trap is handled). `weeksUntilShow`/`localToday` mirror
+  the UI's midnight math to avoid DB↔UI phase desync. Covered by `showCountdownPast`,
+  `weeksUntilShow` tests.
+- **Show IPC handlers** (`electron/ipc/showHandlers.ts`): `syncPrimaryToNearest`,
+  `shows:add/update/delete/cancelShow/setPrimary`, `persistProfileShowDate/Division`.
+  Each regenerates the diet ONLY when the PRIMARY `show_date` actually moves (before/after
+  comparison), so non-primary edits don't wipe meal customizations; `setPrimaryShow`
+  guards past shows; `persistProfileShowDate` validates the date format; weeks-out is
+  computed via the shared local-midnight helper. Covered by `showAddDiet`, `showUpdateDiet`,
+  `showDeleteDiet`, `showSetPrimaryDiet`, `showSyncPrimary`, `settingsShowDayNotPast`,
+  `aiShowDatePersist`.
+- **Competition widgets** (`PeakWeekWidget`, `PrepPaceWidget`, `PrepGuidanceWidget`,
+  `QuickStatsWidget`, `PosingWidget`, `SleepWidget`, `ConditionWidget`, `SupplementWidget`):
+  PeakWeek self-hides on `isPast`/`totalDays>6` and maps `daysOut = totalDays+1` correctly
+  (covered by `peakWeekDayMapping`, `pastShowWidgets`); PrepPace/Progress/CheckIn use the
+  canonical floor-based `getShowCountdown().weeks` for the LABEL while keeping fractional
+  weeks for projection math only, guard the persisted target via `parseTargetWeightKg`, and
+  gate on `!isPast` not `weeksToShow!==null` (covered by `prepPaceShowWeeks`,
+  `prepPaceTargetWeight`, `progressShowCountdown`); Sleep avg guards `length>0`; Posing
+  week-total uses DST-safe `weekStartMondayStr`; all numeric logs clamp on BOTH the write
+  seam and the load seam (`clampPosingMinutes`/`clampSleepHours` in `competitionLogs.ts`,
+  with `sanitizePosingEntries`/`sanitizeSleepEntries` — the exact seam class fixed in the
+  12-05 posing/sleep runs), covered by `posingLoadSeamClamp`, `sleepLoadSeamClamp`,
+  `posingWidgetClamp`, `competitionWidgets`.
+- **Prep timeline** (`src/data/competitionPrep.ts` `buildPrepTimeline`/`getWeekGuidance`):
+  caps the list at 24 weeks, always surfaces the current week for a far-out show, never
+  duplicates it, and flags `isPast` with the correct weeks-out orientation (higher
+  weeks-out = earlier). Covered by `prepTimelineCurrentWeek`.
+- **Check-in week/date logic** (`electron/services/checkinSchedule.ts`,
+  `electron/ipc/checkinHandlers.ts`): `countMissedBetween` guards a 0/non-finite interval
+  (no infinite loop), `effectiveInterval` fixes the biweekly phantom-miss, both submit
+  paths reject a same-day duplicate, and date-edit/retroactive inserts renumber
+  `week_number` to chronological rank. Covered by `checkinUpdate*`, `weeklyRate`,
+  `weeksTracked`.
+- **Shared localStorage store** (`localStore.ts`): top-level shape check + per-entry
+  sanitizer both applied; corrupt JSON / wrong-shape values fall back safely.
+- **WeightChart projection** and **NavSidebar countdown**: both consume the canonical
+  helpers and render consistently with every sibling surface.
+
+### Lead noted (NOT fixed — not a real reachable defect)
+`workout:updateSet` / `workout:logSet` (`electron/ipc/workoutHandlers.ts`) sanitize
+`reps_actual`/`weight_kg` but pass `rir_actual` through raw, and the header comment asserts
+RIR is safe because "the RIR input clamps to 0–5". That is true for the live
+`WorkoutSession` (its `onChange` does `Math.max(0, Math.min(5, …))`) but NOT for
+`WorkoutLogEditor` (it stores the raw string then `parseInt`s it), so a typed/pasted
+out-of-range RIR could persist. Left UNFIXED because `rir_actual` has **no** downstream
+numeric consumer (verified: not read by any PR/e1RM/volume/stats computation — it is only
+displayed), so an out-of-range value is purely cosmetic, not a reachable crash/NaN/desync.
+Fixing it would be a clamp for completeness, not a real-defect fix, so it stays a documented
+lead per the routine's "only fix real reachable bugs" rule.
+
+### STEP 3/4 — No code changed
+No fix was warranted. Regression guard remained green; only this report changed.
+- `npx tsc --noEmit` → PASS · `npm test` → PASS (662) · `npx electron-vite build` → PASS
+
+### Files changed
+- `change-agent-report.md` (this entry only).
+
+---
+
 ## Run: 2026-12-11 ([FIX] — area (a) nutrition engine + Diet flows: `buildMeals` did not clamp `snack_count`, so the AI applyAIRequest regenerateDiet path could zero out the entire diet plan)
 
 ### STEP 0 — Requested changes
