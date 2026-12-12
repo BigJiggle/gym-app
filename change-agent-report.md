@@ -1,5 +1,80 @@
 # Change Agent Report
 
+## Run: 2026-12-12 ([AUDIT — NO BUG FOUND] — area (c) check-in + Progress + adaptive nutrition)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — every queue entry is
+checked off. Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (662 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+### STEP 2 — Bug hunt (area (c): check-in + Progress + adaptive nutrition) — NO REAL BUG FOUND
+Rotated off last run's area (f). Areas (c) and (d) were the least-recently-audited
+(both 2026-12-09 era: (c) 12-09 #2, (d) 12-09). Picked (c) as the primary deep-audit
+and spot-checked (d) for additional coverage. Traced every SCOPE error path; all are
+already guarded. Did NOT fabricate a fix. What I read and verified:
+
+- **`electron/services/checkinEngine.ts`**: `parseAdjustments` normalizes a corrupt/
+  non-JSON/`'{}'` `adjustments` cell to a well-formed shape (`.notes` always an array)
+  so no consumer's `.notes.map()` can crash. `clampCheckinWeightKg` bounds the stored/
+  charted/trended weight to 30–300 kg and rejects ≤0/non-finite. `weightTrendPct`
+  (Theil–Sen median) skips non-positive x-gaps (same-day dupes → no ÷0 → no Infinity),
+  guards 0/non-finite bodyweight, and falls back to the single-week delta when history
+  is thin. `calculateAdjustments`: the stall-note retraction on low recovery matches the
+  applied delta; no unguarded division. Covered by `checkinEngine`,
+  `checkinAdjustmentsParse`, `checkinWeightClamp` tests.
+- **`electron/ipc/checkinHandlers.ts`** (`submit`/`submitMissed`/`update`/`history`/
+  `latest`/`nextAllowed`): same-day duplicate rejection on all three write paths;
+  interval lock ordered by `check_in_date`; `week_number` kept == chronological rank
+  (submit appends max+1; submitMissed renumbers by date; update renumbers by (date,id)
+  only when the date changed); `previous`/trend window selected by DATE not insertion id;
+  null/empty `check_in_date` dropped so the NOT-NULL edit still saves; adaptive diet
+  recalc floors the scaling divisor at `MIN_CALORIE_TARGET` (no Infinity/NaN meals),
+  reads stored meals through `normalizeMeals` (heals a droppable corrupt entry), floors
+  calories at 1200, and derives protein/fat from the clamped current weigh-in. Covered by
+  `checkinUpdateDuplicate`, `checkinUpdateNullDate`, `checkinUpdatePreviousByDate`,
+  `checkinUpdateRenumber`, `checkinSubmitBadMeals`, `checkinDietAdherenceOrphans` tests.
+- **`electron/ipc/progressHandlers.ts`** + **`electron/ipc/settingsHandlers.ts`**:
+  parameterized, user-scoped SQL; deterministic ordering; INSERT OR REPLACE on settings.
+- **`src/pages/Progress/index.tsx`**: `computeWeeklyWeightRate`/`computeWeeksTracked`
+  floor the span at ≥1 week and need ≥2 finite entries (no noise-amplified extrapolation,
+  no ÷0); `computeEstimatedBF` clamps BF to 3–60% off a >0 waist and 30–300 kg weight;
+  measurement weekly-rate floors at ≥1 week; show gate uses canonical `getShowCountdown`
+  (no same-day "Not set" flip); current/starting/latest weights read consistently.
+- **`src/pages/CheckIn/index.tsx`**: open-form submit, `MissedSlotPanel`, the locked-screen
+  Edit flow (guarded weight/date, `finally` resets the saving flag, store refresh after
+  save), and the success-screen projection (uses the just-logged weigh-in via the store's
+  prepend; floor-based weeks-out). All `toKg`/`toCm` reject ≤0/NaN.
+- **Widgets/charts**: `CheckinFeedbackWidget`, `RecentCheckinsWidget` (`adjustments?.…`
+  optional-chained), `WeightChart` (`buildWeightChartData` seeds the projection endpoint),
+  `MeasurementsChart` (≥2-point filter).
+- **Adaptive-path helpers** (`nutritionEngine.ts`): `clampWeightKg`, `MIN_CALORIE_TARGET`,
+  `normalizeMeals` all behave as the recalc assumes.
+- **Area (d) spot-check**: `src/utils/resetData.ts` (`isValidWeighIn` requires a canonical
+  YYYY-MM-DD date; `mergeWeighIns` dedupes by date, daily entry wins; preserved-key set is
+  correct), `user:resetAll` (snapshots check-in weights before the cascade delete),
+  `DailyWeighInWidget` (`parseDailyWeightLog` + write-seam both bound 30–300 kg; same-day
+  replace), and onboarding `validateStep(2)` (correctly validates the Personal step after
+  the AI-setup step shift). All clean.
+
+**Lead recorded (NOT a fix — defensible design):** `checkin:update` recomputes the stored
+`adjustments` for an edited weigh-in but does not re-derive `diet_plans` the way
+`checkin:submit` does. Correcting the latest weigh-in via Edit therefore leaves the diet
+plan derived from the pre-edit weight. This cannot be fixed safely as a minimal change:
+the plan's `calories_target` already includes the original submit's delta, and the
+pre-adjustment target isn't stored, so re-applying a freshly-computed delta on edit would
+double-count. Treating an edit as a correction (no re-adaptation) is a reasonable choice;
+flagged for the owner rather than changed.
+
+### Verification (unchanged / all PASS)
+tsc / tests (662) / build all green. No code changed; only this report entry is committed.
+
+---
+
 ## Run: 2026-12-11 #2 ([AUDIT — NO BUG FOUND] — area (f) shows/competition + date/week logic)
 
 ### STEP 0 — Requested changes
