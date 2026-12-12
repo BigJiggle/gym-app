@@ -1,5 +1,85 @@
 # Change Agent Report
 
+## Run: 2026-12-12 #2 ([AUDIT — NO BUG FOUND] — area (b) training engine + workout/session flows)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — every queue entry is
+checked off. Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (662 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+### STEP 2 — Bug hunt (area (b): training engine + workout/session flows) — NO REAL BUG FOUND
+Rotated off last run's area (c). Picked (b) (a different area; last deep-audited 12-10).
+Traced every SCOPE error path across the engine, the IPC seams, all consumer components,
+the dashboard training widgets, and every training utility. All are already guarded, each
+with a corresponding test. Did NOT fabricate a fix. What I read and verified:
+
+- **`electron/services/trainingEngine.ts`**: `generateTrainingPlan` guards every untrusted
+  numeric at the top — `training_frequency` (NaN/non-finite → clamp 2–6, default 4),
+  `exercises_per_session` / `sets_per_exercise` / `max_sets_per_exercise` (0/negative/
+  non-finite → `undefined` so builders apply their own defaults, dodging the `?? default`
+  "0 is falsy but passes" trap). `computeWeeksTotal` / `clampWeeksTotal` bound weeks_total
+  to [1,16]. `normalizeExercises` (read-seam) drops null/non-object entries and guarantees a
+  string `name`. `rotateOne` preserves length so a 1-exercise muscle group never empties a
+  variant-B session. Covered by `trainingEngine`, `normalizeExercises`, `clampSetCount`,
+  `parseRepMidpoint` tests.
+- **`electron/ipc/workoutHandlers.ts`**: `sanitizeReps` / `sanitizeWeightKg` clamp both tails
+  (0–9999, round reps, reject non-finite) at every write seam (`logSet`, `updateSet`,
+  `saveSetsBatch`); a null/undefined value stays NULL (clear-the-column). `updateSet` coerces
+  `undefined` bindings to NULL (node-sqlite3-wasm throws on `undefined`). `start` uses Node
+  local date (not UTC `date('now')`). `active`/`history` user-scoped; `history` floors the
+  LIMIT and excludes `in_progress`. Covered by `workoutSetBounds`, `workoutUpdateSet`.
+- **`electron/ipc/planHandlers.ts`** (`generateTraining`, `getTraining`, `getSessions`,
+  `updateSession`, `regenerateAll`, `startupRefresh`, `refineWorkoutWithPrompt`,
+  `applyAIRequest` refine_workout / regenerateTraining): AI weeks_total runs through
+  `clampWeeksTotal`; AI sessions filtered to `Array.isArray(exercises) && length>0`;
+  `updateSession` rejects an empty array (`EMPTY_SESSION`); `getTraining`/`getSessions`
+  normalize via `normalizeExercises`; the `settingChanges` path whitelists columns and
+  bounds every numeric (`meal_count` 1–20, `training_frequency` 2–6,
+  `exercises_per_session` 3–12, `sets_per_exercise` 2–8); `maxSetsOverride` sanitized to a
+  positive int or `undefined`; regen nulls `workout_logs.session_id` before deleting
+  sessions (FK-safe). Covered by `applyAIRequestTrainingFieldClamp`, `updateSessionEmpty`,
+  `audit-training`.
+- **Consumer components**: `WorkoutStats` (PR / e1RM / tonnage / muscle-volume / adherence /
+  calendar) — all reps-0 "phantom" sets excluded via the shared `!reps_actual` guard, tonnage
+  pct-delta gated on `lastWeekTonnageKg > 0`, adherence `planned` floored at 1, progression
+  needs ≥2 points. `WorkoutSession` — `buildInitialStates` clamps set counts and seeds reps
+  via `parseRepMidpoint`; `detectNewPRs` compares against all-time PRs with weight>0 & reps>0;
+  volume excludes weight-0 sets; rest-timer effect keyed on a boolean so it never resets per
+  tick. `WorkoutLogEditor` / `SessionEditor` — `clampSetCount` on every set-row build, empty-
+  session save disabled + backend-rejected, `undefined`→NULL on the auto-save/log seams.
+- **Training utilities**: `trainingBurn` (MAX_SESSION_MINUTES cap + non-positive/non-finite
+  skips + shared `currentBodyweightKg`), `exerciseTrend` / `topSetByExercise` /
+  `prevSessionLog` / `weeklySessionProgress` / `trainingStreak` / `detectNewPRs` — all apply
+  the identical phantom-set guard, DST-safe Monday math, and null-session_id handling.
+  Covered by `trainingBurn`, `exerciseTrend`, `topSetByExercise`, `prevSessionLog`,
+  `weeklySessionProgress`, `trainingStreak`, `detectNewPRs`, `todaysSessionWidgetRepsZeroPR`.
+- **`src/store/planStore.ts`** + dashboard widgets (`TrainingVolumeWidget`,
+  `TodaysSessionWidget`): early-return on empty week (no ÷0 in net-kcal/day), phantom-set
+  guards throughout.
+
+**Leads recorded (NOT fixed — not reachable defects):** (1) a workout left `in_progress`
+across a plan regeneration has its `session_id` nulled by the FK-safe cascade, so the
+auto-resume `find(s => s.id === session_id)` misses and the zombie log can't be
+resumed/cancelled from the UI — a real but multi-step, data-only edge with no clean minimal
+fix (rebuilding a recovery UI is feature work, out of scope). (2) A session whose `exercises`
+cell is entirely null entries normalizes to `[]` on read and would make WorkoutSession's
+`doneCount / session.exercises.length` render `NaN%`; only reachable from a hand-edited DB or
+an implausible all-null model session, so not fixed. (3) `startWorkout`'s returned row omits
+`sets`, but no live consumer reads `activeWorkout.sets` (store `logSet` is dead code;
+WorkoutSession uses only `.id`/`.session_id`), so it never crashes.
+
+### Verification (unchanged / all PASS)
+tsc / tests (662) / build all green. No code changed; only this report entry is committed.
+Coverage note for next run: area (d) (onboarding + Settings + reset + data lifecycle) is now
+the least-recently *deeply* audited (last full audit 12-09; only spot-checked 12-12).
+
+---
+
 ## Run: 2026-12-12 ([AUDIT — NO BUG FOUND] — area (c) check-in + Progress + adaptive nutrition)
 
 ### STEP 0 — Requested changes
