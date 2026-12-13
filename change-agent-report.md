@@ -1,5 +1,83 @@
 # Change Agent Report
 
+## Run: 2026-12-13 #2 ([FIX] — area (a) nutrition + Diet flows: the `plan:getDiet` read seam healed the `meals` cell but returned the scalar macro fields raw, so a corrupt/legacy/hand-edited `diet_plans` scalar rendered "0 kcal"/NaN on the Diet StatCards while the healed meal cards showed real food — a DB↔UI desync)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — every queue entry is
+checked off. Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (671 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+### STEP 2 — Bug hunt (area (a): nutrition engine + Diet flows) — REAL BUG FOUND
+Rotated off last run's area (d)/(e); the prior coverage note flagged (a) nutrition and
+(f) shows/date as least-recently touched. Deep-audited BOTH plus the backend engines:
+- **(f) shows/date**: `utils/dates.ts` (getShowCountdown / weekStartMonday / addDays),
+  `services/showDates.ts` (weeksUntilShow / localToday), `data/competitionPrep.ts`
+  (buildPrepTimeline), `ipc/showHandlers.ts` (add/update/delete/cancel/setPrimary +
+  syncPrimaryToNearest), `utils/weeklyRate.ts`, `utils/weeksTracked.ts`,
+  `utils/carbLoad.ts`, `utils/refeed.ts`, `components/widgets/competitionLogs.ts`,
+  `PeakWeekWidget`, `PrepPaceWidget`, `WeeklyScorecardWidget`, `SessionsWeekWidget`,
+  and the duplicated `checkinSchedule` logic (src vs electron — verified identical).
+  All already guarded; countdown/weeks math agrees across every surface. **No bug.**
+- **Backend engines** (always in scope): `checkinEngine.ts` (Theil–Sen trend, weeksBetweenDates,
+  recovery/stall branches), `ipc/checkinHandlers.ts` (submit / submitMissed / update
+  week_number + duplicate-day guards + in-place meal scaling), `ipc/progressHandlers.ts`,
+  `ipc/mealCompletionHandlers.ts` (orphan purge + UNIQUE(user_id,date,meal_index)),
+  `Progress/index.tsx` (computeEstimatedBF, required/projected rate). All guarded. **No bug.**
+- **(a) nutrition/Diet** — the reachable defect:
+
+- **`electron/ipc/planHandlers.ts` `plan:getDiet` (was line 265).**
+  The handler healed the `diet_plans.meals` cell through `normalizeMeals` (its contract
+  documents that cell as a reachable corruption surface — "SQLite is dynamically typed and
+  the DB file is user-accessible, so a corrupt / hand-edited / legacy cell can hold non-JSON
+  text") but returned the **scalar** columns `calories_target`/`protein_g`/`carbs_g`/`fat_g`
+  straight from the row, unsanitized — the one part of the diet read seam not healed. They are
+  `INTEGER NOT NULL` (NULL blocked), but **0, negative, or a non-numeric text value** (SQLite
+  INTEGER affinity keeps a non-numeric literal as TEXT) can all live in a corrupt / hand-edited
+  / legacy row. "Any pre-existing 0 row" is exactly the case the engine's own
+  `sanitizeCalorieTarget`/`sanitizeMacroGrams` guard on the WRITE paths. The renderer consumes
+  these verbatim: the Diet page's Calories/Protein/Carbs/Fat StatCards render them directly, so
+  a 0 row showed **"0 kcal"/"0 g"** (and a text row literal NaN / the raw string) in the header
+  while the **already-healed meal cards below showed real food** — a value-shown-doesn't-match-
+  what's-stored desync on the same screen (the Diet page's %-split and weekly-target divisors are
+  all guarded, so no crash — a display desync, same class as the 12-13 #1 water-target and the
+  targetWeight/calcBMR/normalizeMeals fixes). The scalars sit right beside the `meals` cell that
+  IS healed, making this a conspicuous read-seam gap. (The renderer read seam only — the check-in
+  recalc reads `calories_target` straight from the DB, not via `plan:getDiet`, so it is unaffected.)
+
+### STEP 3 — FIX
+In `plan:getDiet`, funnel the four scalar fields through the SAME helpers the write paths
+already use — `sanitizeCalorieTarget(raw, mealsCalorieSum)` and
+`sanitizeMacroGrams(raw, mealsMacroSum)` (both already imported) — using the healed `meals`'
+summed values as the fallback (mirrors the AI diet write paths at planHandlers:203–210). A
+valid in-range scalar passes through unchanged (`sanitizeCalorieTarget` returns a finite value
+≥ 1200 as-is; `sanitizeMacroGrams` returns a finite value > 0 as-is), so no valid plan changes;
+a 0 / negative / non-finite / non-numeric scalar now resolves to the real summed value from the
+(healed) meals instead of surfacing to the athlete. Mirrors `normalizeMeals` sitting beside it.
+
+### STEP 3 — Tests added
+- `tests/unit/getDietScalarHeal.test.ts` (+5 cases, real handler vs in-memory node-sqlite3-wasm DB):
+  heals a pre-existing 0-scalar row to the summed meals (2100 kcal / 165p / 210c / 60f);
+  heals a non-numeric-text row ('abc'/'xx'/…) instead of surfacing NaN; heals a negative scalar
+  while leaving a valid sibling scalar unchanged; shape-preserving no-op for a valid in-range plan
+  (2400/196/200/76 + 3 meals intact); returns null with no plan. (3 of the 5 failed before the fix.)
+
+### STEP 4 — Verify (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (676 tests, +5, 117 files)
+- `npx electron-vite build` → PASS
+
+Coverage note for next run: area (a) nutrition is now freshly + deeply audited (the getDiet
+scalar read-seam gap was the one fix); (f) shows/date and the checkin backend were audited
+clean this run. Least-recently *fixed* going forward: (b) training (last fix well before 12-12),
+(c) check-in/Progress adaptive, (e) widgets/localStorage.
+
+---
+
 ## Run: 2026-12-13 ([FIX] — area (d) onboarding + Settings + reset + data lifecycle, spilling into (e): the Dashboard WaterWidget's daily water-TARGET seam was unclamped, so a typed/pasted extreme persisted an absurd goal that desynced from the Diet page's clamped target)
 
 ### STEP 0 — Requested changes

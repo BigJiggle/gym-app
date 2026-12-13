@@ -262,7 +262,25 @@ export function registerPlanHandlers(ipcMain: IpcMain): void {
     // cell can't throw here (non-JSON) or feed a null/non-object/time-less meal entry to
     // the renderer (m.time.split(':') / meal.foods.map, no error boundary). Mirrors
     // plan:getTraining's normalizeExercises. See normalizeMeals.
-    return { ...plan, meals: normalizeMeals(plan.meals as string) }
+    const meals = normalizeMeals(plan.meals as string)
+    // Heal the SCALAR macro fields at the same read seam. They are INTEGER NOT NULL,
+    // so NULL is blocked, but 0 / negative / (SQLite being dynamically typed) a
+    // non-numeric text value can all live in a corrupt / hand-edited / legacy row —
+    // and "any pre-existing 0 row" is exactly the case sanitizeCalorieTarget /
+    // sanitizeMacroGrams already guard on the WRITE paths. Returned verbatim they
+    // render "0 kcal" / "0 g" (or literal NaN) on the Diet StatCards while the
+    // meals above are already healed — a value-shown-doesn't-match-what's-stored
+    // desync on the same screen. Funnel the scalars through the same helpers,
+    // falling back to the healed meals' summed values (mirrors the AI diet write
+    // paths). Identity for any valid in-range plan.
+    return {
+      ...plan,
+      calories_target: sanitizeCalorieTarget(plan.calories_target, meals.reduce((s, m) => s + m.calories, 0)),
+      protein_g: sanitizeMacroGrams(plan.protein_g, meals.reduce((s, m) => s + m.protein_g, 0)),
+      carbs_g: sanitizeMacroGrams(plan.carbs_g, meals.reduce((s, m) => s + m.carbs_g, 0)),
+      fat_g: sanitizeMacroGrams(plan.fat_g, meals.reduce((s, m) => s + m.fat_g, 0)),
+      meals,
+    }
   })
 
   ipcMain.handle('plan:updateSession', (_event, sessionId: number, exercises: unknown[]) => {
