@@ -1,5 +1,81 @@
 # Change Agent Report
 
+## Run: 2026-12-13 ([FIX] — area (d) onboarding + Settings + reset + data lifecycle, spilling into (e): the Dashboard WaterWidget's daily water-TARGET seam was unclamped, so a typed/pasted extreme persisted an absurd goal that desynced from the Diet page's clamped target)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — every queue entry is
+checked off. Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (662 tests, 116 files)
+- `npx electron-vite build` → PASS
+
+### STEP 2 — Bug hunt (area (d): onboarding + Settings + reset + data lifecycle) — REAL BUG FOUND
+Rotated off last run's area (b). Area (d) was the least-recently *deeply* audited
+(last full audit 12-09; the 12-12 coverage note flagged it). Deep-audited the whole area —
+all 7 onboarding steps (`StepAiSetup`→`Step6Review` + `useOnboarding`/`index`), the full
+`Settings/index.tsx`, the reset flow (`userStore.resetAllData` → `resetData.ts` → `user:resetAll`),
+`userSanitize.ts`, `userHandlers.ts`, `settingsHandlers.ts`/`settingsStore.ts`, the DB
+`schema.ts`/`db.ts` migrations, and the data-lifecycle seams (`mealCompletionHandlers.ts`
+orphan purge, `clearOrphanedMealCompletions` threshold vs `diet_plans.meal_count = meals.length`).
+All of those are already fully guarded (clamps on every profile numeric, `isValidWeighIn`
+date guard on the reset merge, derived show_date/division dropped on the edit path,
+`safeJsonArray` read-seam heal, correct orphan-purge threshold). The reachable defect was
+in the **water TARGET seam** shared with the dashboard-widget area (e):
+
+- **`src/components/widgets/useWaterLog.ts` (`setTarget`, load effect) + `src/components/widgets/WaterWidget.tsx:49-50`.**
+  The daily water intake value (`water_ml_<date>`) is clamped to `[0, WATER_MAX_ML]` (5000 ml =
+  20 glasses) at every seam (prior fixes 12-10 #2 / 12-08 #2). The **water GOAL**
+  (`water_target_ml`) had **no clamp** at either the WaterWidget write seam or the useWaterLog
+  load seam — only a `> 0` floor. The target `<input>`'s `min`/`max` are hints the browser
+  doesn't enforce on a JS-read value, so the handler
+  (`const v = parseInt(waterTargetInput,10); if (!isNaN(v) && v > 0) setTarget(isImp ? Math.round(v*29.5735) : v)`)
+  passed a fat-fingered/pasted extreme straight through: metric `"99999"` → 99999 ml, or an
+  imperial oz value (e.g. "500" oz → 14786 ml) → both persisted verbatim. The widget then
+  rendered an absurd **"Target: 100.0 L"** with a near-0% bar — the exact "1000000.0 L" class
+  `water.ts` already calls out as a bug for the intake value. **Worse, a cross-surface desync:**
+  the Diet page's water tracker DOES clamp the same stored target on read
+  (`Math.max(4, Math.min(20, Math.round(ml/250)))`, `Diet/index.tsx:94-98`), so it showed a
+  **different** target — 20 glasses — than the Dashboard's 100 L for the same stored value
+  (a value-shown-doesn't-match-across-surfaces defect). The canonical target range is the one
+  the Diet page already enforces: **[4, 20] glasses = [1000, 5000] ml**; the WaterWidget was
+  the one seam that let the target escape it.
+
+### STEP 3 — FIX
+Added a shared `clampWaterTargetMl(value): number | null` to `src/utils/water.ts` (alongside
+`clampWaterMl`), with `WATER_TARGET_MIN_ML = 4*250` (1000) and the existing `WATER_MAX_ML`
+(5000) ceiling: clamps a positive value into `[1000, 5000]`, returns `null` for a non-finite /
+non-positive (unusable) value so the caller falls back to its default / ignores the edit —
+mirroring the `clampPosingMinutes` / `clampSleepHours` null-for-unusable pattern. Routed both
+useWaterLog seams through it: `setTarget` now clamps (and a `null` input is a no-op, so it
+can't NULL the goal), and the load effect clamps the stored value (defaulting to the
+unit-appropriate 3000/3785 ml when unusable). The Diet page already clamps identically on read,
+so both surfaces now agree. An in-range target (incl. the existing `setTarget(3500)` test and
+the 3000/3785 defaults) is unchanged. No other `setTarget` caller exists; the Diet page's
+`cycleWaterTarget` only ever writes in-range 8/10/12-glass values.
+
+### STEP 3 — Tests added
+- `tests/unit/waterLog.test.ts` (+4 pure-helper cases): `clampWaterTargetMl` caps over-range
+  (99999 / 5001 / 14786→5000), floors under-range-but-positive (295 / 1 / 999→1000), passes
+  in-range through (1000 / 3000 / 3785 / 5000 / rounds 3500.4), and returns `null` for
+  NaN / 0 / negative / Infinity / non-numeric / null.
+- `tests/unit/useWaterLog.test.ts` (+5 hook-seam cases): `setTarget` caps 99999→5000 (persisted),
+  floors 295→1000, ignores a `<= 0` edit (keeps the prior stored 3000), load clamps a legacy
+  99999→5000, and falls back to the 3000 metric default for a non-numeric stored value.
+
+### STEP 4 — Verify (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (671 tests, +9, 116 files)
+- `npx electron-vite build` → PASS
+
+Coverage note for next run: area (d) is now freshly + deeply audited (only the water-target
+seam needed a fix); areas (a) nutrition (last fix 12-11) and (f) shows/date (last audit
+12-11 #2) are the least-recently touched going forward.
+
+---
+
 ## Run: 2026-12-12 #2 ([AUDIT — NO BUG FOUND] — area (b) training engine + workout/session flows)
 
 ### STEP 0 — Requested changes

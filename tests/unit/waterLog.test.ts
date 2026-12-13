@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { nextWaterMl, displayWaterMl, clampWaterMl, WATER_MAX_ML } from '../../src/utils/water'
+import { nextWaterMl, displayWaterMl, clampWaterMl, clampWaterTargetMl, WATER_MAX_ML, WATER_TARGET_MIN_ML } from '../../src/utils/water'
 
 // Regression guard for the Diet-page water tracker silently corrupting the ml value
 // the Dashboard widget logs into the shared `water_ml_<date>` localStorage key.
@@ -98,5 +98,41 @@ describe('displayWaterMl — now also caps at WATER_MAX_ML', () => {
   it('caps an over-ceiling stored value instead of rendering an absurd label', () => {
     expect(displayWaterMl(999999)).toBe(WATER_MAX_ML)
     expect(displayWaterMl(6000)).toBe(5000)
+  })
+})
+
+// ── Water TARGET clamp: the target is a goal (not a logged amount) with its own
+// [WATER_TARGET_MIN_ML, WATER_MAX_ML] range — the 4–20 glasses the Diet tracker
+// already clamps to on read. The Dashboard WaterWidget write/load seams had no
+// clamp, so a typed/pasted extreme persisted an absurd "100.0 L" goal and desynced
+// from the Diet page's clamped (20-glass) target.
+describe('clampWaterTargetMl — bounds the daily water GOAL to the shared range', () => {
+  it('caps an over-range target at WATER_MAX_ML (5000)', () => {
+    expect(clampWaterTargetMl(99999)).toBe(WATER_MAX_ML)
+    expect(clampWaterTargetMl(5001)).toBe(5000)
+    expect(clampWaterTargetMl(14786)).toBe(5000) // ~500 oz typed in the imperial box
+  })
+
+  it('floors an under-range (but positive) target at WATER_TARGET_MIN_ML (1000)', () => {
+    expect(clampWaterTargetMl(295)).toBe(WATER_TARGET_MIN_ML) // ~10 oz
+    expect(clampWaterTargetMl(1)).toBe(1000)
+    expect(clampWaterTargetMl(999)).toBe(1000)
+  })
+
+  it('passes an in-range target through unchanged (rounded to whole ml)', () => {
+    expect(clampWaterTargetMl(1000)).toBe(1000)
+    expect(clampWaterTargetMl(3000)).toBe(3000)
+    expect(clampWaterTargetMl(3785)).toBe(3785) // imperial default (1 gal)
+    expect(clampWaterTargetMl(5000)).toBe(5000)
+    expect(clampWaterTargetMl(3500.4)).toBe(3500)
+  })
+
+  it('returns null for a non-finite / non-positive value so the caller defaults', () => {
+    expect(clampWaterTargetMl(NaN)).toBeNull()
+    expect(clampWaterTargetMl(0)).toBeNull()
+    expect(clampWaterTargetMl(-1000)).toBeNull()
+    expect(clampWaterTargetMl(Infinity)).toBeNull()
+    expect(clampWaterTargetMl('not-a-number')).toBeNull()
+    expect(clampWaterTargetMl(null)).toBeNull()
   })
 })

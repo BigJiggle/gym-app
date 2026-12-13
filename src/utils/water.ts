@@ -36,6 +36,25 @@ export function clampWaterMl(value: unknown): number {
   return Math.min(WATER_MAX_ML, n)
 }
 
+// The daily water TARGET (`water_target_ml`) is a GOAL, not a logged amount, so it
+// has its own range: the Diet-page tracker clamps it to 4–20 glasses on read
+// (`Math.max(4, Math.min(20, glasses))`) — i.e. [WATER_TARGET_MIN_ML, WATER_MAX_ML] ml.
+// The Dashboard WaterWidget's target input (`setTarget`) and the useWaterLog LOAD
+// seam had NO clamp (only a `> 0` floor), so a fat-fingered / pasted target
+// ("99999", or an imperial-oz value that converts above 5000 ml) persisted verbatim:
+// the widget then rendered an absurd "100.0 L" target with a near-0% bar, while the
+// Diet page — which DOES clamp on read — showed a DIFFERENT target (20 glasses), a
+// cross-surface desync. Clamp the target to the same range both surfaces agree on at
+// the WaterWidget write/load seams. Returns null for a non-finite / non-positive
+// value so the caller falls back to its default (load) or ignores the edit (write) —
+// mirroring clampPosingMinutes / clampSleepHours.
+export const WATER_TARGET_MIN_ML = 4 * 250 // 1000 ml — the Diet tracker's 4-glass floor
+export function clampWaterTargetMl(value: unknown): number | null {
+  const n = Math.round(Number(value))
+  if (!Number.isFinite(n) || n <= 0) return null
+  return Math.min(WATER_MAX_ML, Math.max(WATER_TARGET_MIN_ML, n))
+}
+
 export function nextWaterMl(
   storedMl: number,
   deltaGlasses: number,

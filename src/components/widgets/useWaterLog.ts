@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { clampWaterMl } from '../../utils/water'
+import { clampWaterMl, clampWaterTargetMl } from '../../utils/water'
 
 export function useWaterLog(units: 'metric' | 'imperial') {
   const todayStr = new Date().toLocaleDateString('en-CA')
@@ -15,9 +15,13 @@ export function useWaterLog(units: 'metric' | 'imperial') {
     // [0, WATER_MAX_ML] on load, matching the write seam and every sibling log
     // store's load-seam sanitize (cardio/sleep/posing/daily-weight).
     setWaterMl(clampWaterMl(stored))
-    const storedTarget = parseInt(localStorage.getItem('water_target_ml') ?? '0', 10)
-    if (storedTarget > 0) setWaterTargetMl(storedTarget)
-    else setWaterTargetMl(units === 'imperial' ? 3785 : 3000)
+    // Clamp the loaded target to the [WATER_TARGET_MIN_ML, WATER_MAX_ML] range both
+    // this widget and the Diet tracker agree on, so a legacy / hand-edited over- or
+    // under-range target can't render an absurd goal here (the Diet page already
+    // clamps the same value on read). A missing / unusable value falls back to the
+    // unit-appropriate default.
+    const clampedTarget = clampWaterTargetMl(localStorage.getItem('water_target_ml'))
+    setWaterTargetMl(clampedTarget ?? (units === 'imperial' ? 3785 : 3000))
   }, [todayStr, units])
 
   function addWater(ml: number) {
@@ -32,8 +36,15 @@ export function useWaterLog(units: 'metric' | 'imperial') {
   }
 
   function setTarget(ml: number) {
-    setWaterTargetMl(ml)
-    localStorage.setItem('water_target_ml', String(ml))
+    // Bound the target to the shared [WATER_TARGET_MIN_ML, WATER_MAX_ML] range. The
+    // widget's target <input> min/max are only hints — a typed/pasted extreme (e.g.
+    // "99999", or an imperial oz value that converts above 5000 ml) reaches here
+    // unbounded and would persist an absurd goal that desyncs from the Diet page's
+    // clamped target. An unusable (non-finite / non-positive) value is ignored.
+    const clamped = clampWaterTargetMl(ml)
+    if (clamped === null) return
+    setWaterTargetMl(clamped)
+    localStorage.setItem('water_target_ml', String(clamped))
   }
 
   return { waterMl, waterTargetMl, addWater, setTarget }
