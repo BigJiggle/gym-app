@@ -1,5 +1,75 @@
 # Change Agent Report
 
+## Run: 2026-12-14 #2 ([FIX] — area (c) check-in + Progress + adaptive nutrition: the Progress "Diet Consistency" 8-week chart counted a week's logged meals with a RAW `completions.filter(dateInRange).length` while its `target` used the current meal count, so past-day ORPHANED completions (left after a meal-count reduction — `clearOrphanedMealCompletions` purges only `date >= today`) inflated a week past target: "42/28 meals", bar clamped green at 100%, and the Progress adherence streak over-credited weeks that weren't actually compliant)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — every queue entry is
+checked off. Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (682 tests, 118 files)
+- `npx electron-vite build` → PASS
+No regressions; the fix below is this run's work.
+
+### STEP 2 — Bug hunt — REAL BUG FOUND
+Rotated off last run's area (b) training. Deep-audited area (e) widgets +
+localStorage stores first (localStore / createWidgetStore / competitionLogs /
+cardioStore / useWaterLog / dates.ts and ~12 widgets) — all found robustly
+guarded (clamped write+load seams, bounded reorder, guarded divisions, orphan-aware
+counts), consistent with their repeated prior hardening. The real defect surfaced
+at the shared seam into **area (c): the Progress page's Diet Consistency chart**,
+the LAST surface still counting meal completions with a raw range `.length`.
+
+**Bug — orphan-count desync on the Progress "Diet Consistency" chart**
+(`src/pages/Progress/index.tsx:81`). The 8-week chart computes, per week,
+`target = currentMealCount * daysElapsed` but `logged =
+completions.filter(c => c.date >= weekMonStr && c.date <= actualEnd).length` — a
+RAW count. Meal completions are keyed by positional `meal_index`, and a mid-week
+meal-count REDUCTION (Settings / Regenerate / AI refine) leaves PAST-day
+completions at the now-removed indices in the DB (`clearOrphanedMealCompletions`
+purges only `date >= today`). So a past week logged 6/6 each day under a 6-meal
+plan, then shrunk to 4, counted all 42 completions against a target of 28 →
+the tooltip rendered a nonsensical "100% (42/28 meals)" (pct clamped at 100), the
+bar painted green, and the Progress adherence streak (`dietConsistency` weeks with
+`pct >= 80`, index.tsx:545) was over-credited for weeks that weren't actually
+compliant — the exact value-shown-doesn't-match-what's-stored orphan desync the
+Weekly Prep Scorecard, Diet "This Week", Check-in auto-fill and the dashboard
+adherence streak were already fixed for with the `countLoggedMeals` family.
+
+### STEP 3 — Fix
+- `src/utils/mealCompletions.ts`: added `countLoggedMealsInClosedRange(completions,
+  startDate, throughDate, mealCount)` — a BOTH-ends-inclusive sibling of
+  `countLoggedMealsInRange` (the chart's window is Monday **through** Sunday, so the
+  existing half-open `(afterDate, throughDate]` helper couldn't be reused as-is). It
+  counts only completions whose `meal_index` maps to the current plan
+  (`0 <= meal_index < mealCount`), dropping orphans — the same mapped set every
+  other count surface uses.
+- `src/pages/Progress/index.tsx`: replaced the raw `logged` filter with a call to the
+  new helper (minimal; `target`, `pct` clamp, streak logic unchanged — they're now
+  fed a consistent `logged`).
+
+### Tests added
+- `tests/unit/countLoggedMealsInClosedRange.test.ts` (5 tests) — reproduces the
+  42-vs-28 orphan case (a raw-count impl returns 42 and fails), verifies both-ends
+  inclusivity, out-of-window/negative-index drops, the grow no-op, and the
+  zero-meal-plan guard.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (687 tests, 119 files; +5 new)
+- `npx electron-vite build` → PASS
+
+### Coverage note for next run
+Area (c) Progress diet-consistency orphan desync is now fixed (last raw range-count
+surface). Area (e) widgets + localStorage stores were deep-audited this run and are
+clean. Least-recently *deeply* audited next: (f) shows/competition + date-week logic
+(last primary 12-11 #2), (d) onboarding + Settings + reset (last 12-13), (a) nutrition
+engine (last 12-13 #2). Rotate to one of those.
+
+---
+
 ## Run: 2026-12-14 ([FIX] — area (b) training engine + workout/session flows: the `plan:getTraining` read seam healed the `exercises` cell via `normalizeExercises` but returned the scalar `weeks_total` raw, so a corrupt/legacy/hand-edited `training_plans.weeks_total` rendered "0 weeks"/"NaN weeks" on the Duration card while the prep-% readout used `weeks_total || 20` — a same-screen DB↔UI desync)
 
 ### STEP 0 — Requested changes

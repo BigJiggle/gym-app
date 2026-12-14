@@ -12,6 +12,7 @@ import { ratingTextClass } from '../../utils/ratingColor'
 import { computeWeeklyWeightRate } from '../../utils/weeklyRate'
 import { computeWeeksTracked } from '../../utils/weeksTracked'
 import { parseTargetWeightKg } from '../../utils/targetWeight'
+import { countLoggedMealsInClosedRange } from '../../utils/mealCompletions'
 import { localDateStr, weekStartMonday, addDays, getShowCountdown } from '../../utils/dates'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LineChart, Line, CartesianGrid, Legend } from 'recharts'
 import type { ProgressPhoto } from '../../types'
@@ -78,7 +79,14 @@ export default function Progress() {
         const actualEnd = off === 0 ? endDate : weekSunStr
         const daysElapsed = off === 0 ? daysFromMon + 1 : 7
         const target = mealCount * daysElapsed
-        const logged = completions.filter(c => c.date >= weekMonStr && c.date <= actualEnd).length
+        // Count only completions that still map to a meal in the CURRENT plan.
+        // `target` uses the current mealCount, but a raw filter(dateInRange).length
+        // also counts ORPHANED completions left at now-removed indices after a
+        // meal-count reduction (clearOrphanedMealCompletions purges only
+        // date >= today), inflating a past week's logged count past target —
+        // "42/28 meals", bar clamped green at 100%, streak over-credited. Mirror
+        // every other count surface (countLoggedMeals family).
+        const logged = countLoggedMealsInClosedRange(completions, weekMonStr, actualEnd, mealCount)
         const pct = target > 0 ? Math.min(100, Math.round((logged / target) * 100)) : 0
         const label = `${weekMon.getMonth() + 1}/${weekMon.getDate()}`
         weeks.push({ week: label, pct, meals: logged, target })

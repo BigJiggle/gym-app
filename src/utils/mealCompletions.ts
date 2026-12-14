@@ -59,3 +59,37 @@ export function countLoggedMealsInRange(
       c.meal_index < mealCount
   ).length
 }
+
+// Closed-range [startDate, throughDate] (both ends INCLUSIVE) variant of
+// countLoggedMeals — count completions in a calendar week that still map to a
+// meal in the CURRENT plan.
+//
+// The Progress "Diet Consistency" chart sums each of the last 8 weeks' logged
+// meals (Monday through Sunday, both inclusive) against expected =
+// currentMealCount * daysElapsed. It used a raw
+// `completions.filter(dateInRange).length` for the logged count, which — exactly
+// like every other per-day / range count this file fixes — still counts ORPHANED
+// completions: a mid-week meal-count REDUCTION leaves past-day completions at the
+// now-removed indices (clearOrphanedMealCompletions purges only date >= today).
+// A past week logged 6/6 each day under a 6-meal plan then shrunk to 4 counted all
+// 42 while `target` used 4 (→ "42/28 meals", bar clamped green at 100%), and the
+// Progress adherence streak (weeks with pct >= 80) was over-credited for weeks
+// that weren't actually compliant — a value-shown-doesn't-match-what's-stored
+// desync. Counting only current-plan-mapped completions keeps `logged` consistent
+// with `target`. Unlike countLoggedMealsInRange, the start bound is INCLUSIVE to
+// match the chart's Monday-through-Sunday window; index bounds match
+// countLoggedMeals (negative / orphaned indices dropped).
+export function countLoggedMealsInClosedRange(
+  completions: Pick<MealCompletion, 'date' | 'meal_index'>[],
+  startDate: string,
+  throughDate: string,
+  mealCount: number
+): number {
+  return completions.filter(
+    (c) =>
+      c.date >= startDate &&
+      c.date <= throughDate &&
+      c.meal_index >= 0 &&
+      c.meal_index < mealCount
+  ).length
+}
