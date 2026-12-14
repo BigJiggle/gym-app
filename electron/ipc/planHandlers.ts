@@ -138,6 +138,21 @@ export function registerPlanHandlers(ipcMain: IpcMain): void {
 
     return {
       ...plan,
+      // Heal the scalar `weeks_total` at the read seam, mirroring the exercises cell
+      // beside it (and plan:getDiet's scalar heal). It's `INTEGER NOT NULL` (NULL
+      // blocked), but SQLite is dynamically typed and the DB file is user-accessible,
+      // so a corrupt / hand-edited / legacy row (predating the clampWeeksTotal write
+      // guard) can hold 0, a negative, or a non-numeric text value. The Training tab
+      // renders it verbatim ("{weeks_total} weeks" on the Duration card) while the
+      // prep-% readout uses `weeks_total || 20` — so a bad scalar desyncs the two on
+      // the same screen, on what the engine calls the app's single most important prep
+      // metric. Funnel it through the SAME helper the write paths use, falling back to
+      // the stored originating weeks-out (computeWeeksTotal, exactly as the write paths
+      // do). A valid in-range value passes through unchanged, so no real plan changes.
+      weeks_total: clampWeeksTotal(
+        plan.weeks_total,
+        computeWeeksTotal(Number(plan.generated_at_weeks_out) || undefined)
+      ),
       sessions: sessions.map((s) => ({
         ...s,
         // Normalize at the read seam so a corrupt/hand-edited cell or an AI-persisted

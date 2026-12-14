@@ -1,5 +1,99 @@
 # Change Agent Report
 
+## Run: 2026-12-14 ([FIX] — area (b) training engine + workout/session flows: the `plan:getTraining` read seam healed the `exercises` cell via `normalizeExercises` but returned the scalar `weeks_total` raw, so a corrupt/legacy/hand-edited `training_plans.weeks_total` rendered "0 weeks"/"NaN weeks" on the Duration card while the prep-% readout used `weeks_total || 20` — a same-screen DB↔UI desync)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — every queue entry is
+checked off. Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (676 tests, 117 files)
+- `npx electron-vite build` → PASS
+
+### STEP 2 — Bug hunt (area (b): training engine + workout/session flows) — REAL BUG FOUND
+Rotated off last run's area (a); the prior coverage note flagged (b) training as
+least-recently *fixed*. Deep-audited the whole training surface + the always-in-scope
+backend engines:
+- **trainingEngine.ts**: `generateTrainingPlan` (freq / exercises-per-session /
+  sets-per-exercise / max-sets guards), every split builder, `normalizeExercises`,
+  `clampWeeksTotal` / `computeWeeksTotal`, `determinePhase`, `getSets`/`getRepRange`.
+  All guarded. No bug in the engine itself.
+- **workoutHandlers.ts**: `sanitizeReps`/`sanitizeWeightKg` write-seam clamps on every
+  entry point (logSet / saveSetsBatch / updateSet), undefined→NULL coercion, start/
+  complete/skip/cancel. All guarded. No bug.
+- **Session flow + utils**: `WorkoutSession.tsx` (clampSetCount / parseRepMidpoint /
+  detectNewPRs / imperial↔kg conversion), `WorkoutLogEditor`, `SessionEditor`,
+  `WorkoutStats` (computePRs / computeExerciseProgression / tonnage / adherence —
+  all divisors guarded), `prevSessionLog`, `weeklySessionProgress`, `trainingStreak`,
+  `trainingBurn`, `exerciseTrend`, `topSetByExercise`, and the training widgets
+  (`TodaysSessionWidget`, `TrainingVolumeWidget`, `SessionsWeekWidget`). All already
+  hardened (every PR/top-set surface uses the identical falsy-reps guard; the widget's
+  first-time-exercise-is-a-PR behavior is intentional and covered by an existing test).
+  No bug.
+- **Backend engines (always in scope)**: `checkinEngine.ts` (Theil–Sen trend,
+  weeksBetweenDates, recovery/stall retraction), `checkinHandlers.ts` (duplicate-day
+  guards, week_number renumbering, in-place meal scaling via `normalizeMeals`),
+  `Progress/index.tsx` adaptive rate/projection math. All guarded. No bug.
+- **(b) training read seam** — the reachable defect:
+
+- **`electron/ipc/planHandlers.ts` `plan:getTraining` (was line ~139).**
+  The handler heals the `training_sessions.exercises` cell through `normalizeExercises`
+  (its contract documents that cell as a reachable corruption surface — the DB file is
+  user-accessible and SQLite is dynamically typed) but returned the **scalar**
+  `training_plans.weeks_total` column straight from the row, unsanitized — the one part
+  of the training read seam left unhealed. It is `INTEGER NOT NULL` (NULL blocked), but
+  SQLite's dynamic typing + the user-accessible DB file mean a corrupt / hand-edited /
+  legacy row (one predating the `clampWeeksTotal` write guard) can hold **0, a negative,
+  or a non-numeric text value**. The Training tab's Phase-summary **Duration card renders
+  it verbatim** (`{trainingPlan.weeks_total} weeks`, `Training/index.tsx:417`) while the
+  show-countdown **prep-% readout uses `trainingPlan?.weeks_total || 20`**
+  (`Training/index.tsx:356`) — so a bad scalar surfaces as "0 weeks" / "NaN weeks" /
+  the raw string on the Duration card while the prep-% bar silently computes against 20,
+  a value-shown-doesn't-match desync on the **same screen** for what the trainingEngine
+  comments call "the app's single most important prep metric." This is the exact
+  training-side analog of the 12-13 #2 `plan:getDiet` scalar read-seam heal (and the
+  `weeks_total` corruption the engine's own `clampWeeksTotal` / `force_deload` comments
+  were written to prevent on the WRITE side). All CURRENT write paths already clamp
+  `weeks_total` (lines 77 / 108 / 342 / 476 / 998), so the gap is the read seam for a
+  pre-clamp / hand-edited row.
+
+### STEP 3 — FIX
+In `plan:getTraining`, funnel `plan.weeks_total` through the SAME helper the write paths
+use — `clampWeeksTotal(raw, fallback)` — with the fallback derived from the stored
+originating weeks-out, `computeWeeksTotal(Number(plan.generated_at_weeks_out) || undefined)`,
+exactly mirroring the write-path fallback. A valid in-range value (1–`WEEKS_TOTAL_MAX`)
+passes through unchanged (so no real plan changes); a 0 / negative / non-finite /
+non-numeric scalar now resolves to the real prep length (the generated-at weeks-out, or
+`WEEKS_TOTAL_DEFAULT`=12 when that column is NULL/legacy) instead of surfacing to the
+athlete. Both helpers were already imported. Sits right beside the `normalizeExercises`
+call on the same return.
+
+### STEP 3 — Tests added
+- `tests/unit/getTrainingWeeksTotalHeal.test.ts` (+6 cases, real handler vs in-memory
+  node-sqlite3-wasm DB): heals a 0-row to the stored originating weeks-out (12); heals a
+  non-numeric-text row ('abc') instead of surfacing NaN; heals a negative row to
+  `WEEKS_TOTAL_DEFAULT` when `generated_at_weeks_out` is NULL; clamps an absurd 999 down
+  to `WEEKS_TOTAL_MAX`; shape-preserving no-op for a valid in-range plan (8 weeks + 1
+  session intact); returns null with no plan. **4 of the 6 failed before the fix** (the
+  0 / text / negative / 999 cases), confirming reproduction; the valid-plan and null-plan
+  cases pass regardless, as expected.
+
+### STEP 4 — Verify (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (682 tests, +6, 118 files)
+- `npx electron-vite build` → PASS
+
+Coverage note for next run: area (b) training is now freshly + deeply audited (the
+getTraining weeks_total read-seam gap was the one fix); (a) nutrition (12-13 #2),
+(c) check-in/Progress and the checkin backend (audited clean this run), (d) onboarding
+(12-13 #1), and (f) shows/date (12-13 #2) are recently covered. Least-recently *fixed*
+going forward: (e) widgets/localStorage stores, and (c) check-in/Progress adaptive for a
+dedicated deep pass.
+
+---
+
 ## Run: 2026-12-13 #2 ([FIX] — area (a) nutrition + Diet flows: the `plan:getDiet` read seam healed the `meals` cell but returned the scalar macro fields raw, so a corrupt/legacy/hand-edited `diet_plans` scalar rendered "0 kcal"/NaN on the Diet StatCards while the healed meal cards showed real food — a DB↔UI desync)
 
 ### STEP 0 — Requested changes
