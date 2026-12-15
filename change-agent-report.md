@@ -1,5 +1,103 @@
 # Change Agent Report
 
+## Run: 2026-12-15 #2 (NO BUG FOUND — areas (d) onboarding/Settings/reset/data-lifecycle + (a) nutrition engine deep-audited; DB foreign-key cascade verified empirically as correct)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue entries are
+checked off. Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`, HEAD `ce79e56`)
+`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (687 tests, 119 files)
+- `npx electron-vite build` → PASS
+No regressions.
+
+### STEP 2 — Bug hunt — NO REAL BUG FOUND
+Rotated to the areas the prior run's coverage note flagged as least-recently deep-audited:
+**(d) onboarding + Settings + reset + data lifecycle** and **(a) nutrition engine + Diet
+flows**, plus a cross-cut of the DB/schema layer and every renderer division/NaN site.
+
+- **Reset / data-lifecycle seam** — `electron/ipc/userHandlers.ts` (`user:resetAll`
+  snapshots check-in weigh-ins then `DELETE FROM users`; `user:create`/`user:update`
+  through `userSanitize.ts`), `src/utils/resetData.ts` (`resetLocalData` /
+  `mergeWeighIns` / `isValidWeighIn` — canonical-date-validated, preserved-key set,
+  try/catch-wrapped reads). All numeric profile fields clamped to the Onboarding ranges
+  at the `sanitizeUserUpdate` write seam (age/height/weight/training_frequency/
+  exercises_per_session/sets_per_exercise/meal_count/snack_count/body_fat_pct), with
+  non-finite → dropped (never NULLs a required column). `show_date`/`division` correctly
+  treated as derived columns (dropped on edit, rebuilt from the `shows` table on launch).
+- **DB / schema layer** — `electron/database/db.ts` (`openFresh`/`initDb`/migrations,
+  lock-clear + dev-only wipe recovery) and `schema.ts` (FK `ON DELETE CASCADE` on every
+  user-linked table; the v9 users-table rebuild toggles `PRAGMA foreign_keys OFF…ON`).
+  **Empirically verified** (scripted against the app's actual `node-sqlite3-wasm`) that
+  `foreign_keys` defaults to **1 (ON)** on a fresh connection, so `user:resetAll`'s
+  cascade and `workout:cancelWorkout`'s exercise-log cleanup DO fire — the lack of an
+  explicit `PRAGMA foreign_keys = ON` in `openFresh` is NOT a reachable defect (the
+  WASM build differs from stock SQLite's OFF default). Recorded below so future runs
+  don't re-chase it.
+- **Onboarding wizard** — `src/pages/Onboarding/index.tsx` `validateStep` (age 16–80,
+  height 100–250 cm, weight 30–300 kg, name/experience required; re-validated on submit),
+  show-row creation gated on `data.show_date`, plan generation fired post-navigate so a
+  plan error can't block routing.
+- **Settings "Edit profile"** — imperial⇄metric height/weight conversions
+  (`×2.54`, `×2.20462`), all numeric inputs funnel through `user:update` →
+  `sanitizeUserUpdate` (a cleared field → NaN → dropped → stored value preserved;
+  `body_fat_pct: ''` → undefined). `ui_zoom`/`checkin_*` settings parsed defensively.
+- **Nutrition engine (area a)** — `electron/services/nutritionEngine.ts`:
+  `calcBMR` (finite-guards weight/height/age), `buildMeals` (MIN_CALORIE_TARGET floor,
+  snack_count re-clamped 0–20 at the shared seam, `mainCount>0 ? … : 0` divisor guard),
+  `getMealTemplates` (any main/snack count ≥1 yields a non-empty template set),
+  `calcPortionStr` (guards `calPer100g` falsy, clamps grams to role min/max),
+  `generateNutritionPlan` (`clampWeightKg` → finite calorie math; `clampMealCount`/
+  `resolvedSnackCount` finite 1–20 / 0–20), and the `sanitizeCalorieTarget`/
+  `sanitizeMacroGrams`/`normalizeMeals`/`clampWeightKg` untrusted-AI guards.
+- **Diet-flow consumers** — `src/pages/Diet/GroceryList.tsx` (`buildGroceryItems`
+  gram/count parsing, mixed-format fallback, empty-meals guard, progress-bar divisor
+  only rendered when `checkedCount>0 ⇒ items.length>0`), Diet page water/cardio
+  localStorage seams (clamped, NaN-guarded).
+- **Check-in adaptation recalc** — `electron/ipc/checkinHandlers.ts` submit path:
+  `newCalories` floored at 1200, `ratio`/`proteinCalRatio`/`fatCalRatio` all divide by
+  `≥MIN_CALORIE_TARGET`, meals scaled through `normalizeMeals` (heals a corrupt cell
+  instead of writing the unscaled original back), macro weight through `clampWeightKg`.
+  Week-number assignment correct on both the append (`maxWeek+1`) and retroactive
+  (`priorCount+1` with a `week_number+1` shift) paths; duplicate-same-day rejected.
+- **Widgets + localStorage (area e spot-check)** — `createWidgetStore.ts` (reorder
+  range-guarded, unknown-id drop + de-dup, try/catch reads), and every per-`.length`
+  division in the Progress page and dashboard/tab widgets (`RecentCheckinsWidget`,
+  `TrainingVolumeWidget`, `TodaysMacros/MealsWidget`, `WaterWidget`,
+  `WeeklyScorecardWidget`, wellness averages) — each sits behind a `length ≥ 1/2` or
+  `> 0 ? … : 0` guard or an early empty-state return.
+
+### Observations recorded as NON-bugs (so future runs don't re-chase them)
+- **`PRAGMA foreign_keys` is never explicitly set in `openFresh`** (`db.ts`). Stock
+  SQLite defaults FK enforcement OFF per-connection, which would silently break
+  `user:resetAll`'s cascade — but the app's `node-sqlite3-wasm` build defaults it to
+  **ON** (verified empirically this run). Not a reachable defect. (Adding an explicit
+  `PRAGMA foreign_keys = ON` would be belt-and-suspenders hardening, not a bug fix, and
+  the routine forbids speculative changes.)
+- **`TrainingVolumeWidget` "net ~X kcal/day"** (`TrainingVolumeWidget.tsx:75`) divides
+  the week's training-kcal burn by `thisWeekLogs.length` (session count) rather than 7
+  days, and sums burn only over sessions with a duration while dividing by all completed
+  sessions. This is an informational ESTIMATE (guarded behind `sessionsWithDuration>0`,
+  no crash / NaN / stored-value impact); whether "per day" should mean per-training-day
+  or per-calendar-day is a display-semantics judgment, not a data-correctness defect.
+  Out of scope (not a reachable bug); left as-is.
+
+### STEP 3–4 — No fix
+No real, reachable defect was found. Per the routine, no code was changed and no fix was
+fabricated. Baseline remained green throughout (tsc clean / 687 tests / build all PASS);
+working tree holds only this report entry.
+
+### Coverage note for next run
+Areas (d) onboarding/Settings/reset/lifecycle and (a) nutrition engine + Diet flows are
+clean (deep-audited 12-15 #2); DB/schema FK-cascade proven correct empirically. (f)
+shows/date-week was 12-15 #1, (c) check-in/Progress was 12-14 #2, (e) widgets was 12-14
+#2, (b) training was 12-14. Rotate next to **(b) training engine + workout/session flows**
+(least-recently deep-audited) or **(c) check-in + Progress + adaptive nutrition**.
+
+---
+
 ## Run: 2026-12-15 (NO BUG FOUND — area (f) shows/competition + date/week logic deep-audited and clean; weeks-out consistency verified empirically)
 
 ### STEP 0 — Requested changes
