@@ -1,5 +1,98 @@
 # Change Agent Report
 
+## Run: 2026-12-15 (NO BUG FOUND — area (f) shows/competition + date/week logic deep-audited and clean; weeks-out consistency verified empirically)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all 13 queue entries are
+checked off. Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (687 tests, 119 files)
+- `npx electron-vite build` → PASS
+No regressions.
+
+### STEP 2 — Bug hunt — NO REAL BUG FOUND
+Rotated to the least-recently *deeply* audited area per the prior run's coverage note:
+**(f) shows/competition + date/week logic** (last primary 12-11 #2). Traced the full
+SCOPE error-path surface end to end:
+
+- **Date/week utils** — `utils/dates.ts` (`localDateStr`, `parseLocalDate`, `addDays`,
+  `weekStartMonday(Str)`, `getShowCountdown`), `services/showDates.ts`
+  (`weeksUntilShow`, `localToday`), `utils/weeksTracked.ts`, `utils/weeklyRate.ts`,
+  `utils/checkinSchedule.ts` (`computeMissedSlots` / `countMissedBetween` /
+  `addMissedFrom`). All DST/UTC-hardened (calendar-day arithmetic, local-noon parsing),
+  all divisions guarded (`countMissedBetween` rejects non-finite/≤0 interval → no
+  infinite loop; `weeklyRate` rejects <1-week spans and non-finite entries).
+- **Show IPC handlers + lifecycle** — `ipc/showHandlers.ts` (`syncPrimaryToNearest`,
+  `persistProfileShowDate` [regex-validated], `persistProfileDivision`,
+  `regenerateDietForGoal`, `transitionTrainingToOffSeason`, shows:add/update/delete/
+  cancelShow/setPrimary) and `ipc/planHandlers.ts` `plan:startupRefresh`. Diet
+  regeneration is correctly gated on the PRIMARY `show_date` actually moving (no
+  needless meal-customization churn); the past-show guard uses `localToday()` (not
+  SQLite UTC `date('now')`) consistently; the off-season transition respects
+  `user_modified`.
+- **Prep timeline / peak week** — `data/competitionPrep.ts` `buildPrepTimeline`
+  (current-week always flagged exactly once, even for a >24-week-out show;
+  past/future `isPast` correct), `getWeekGuidance` (static, total-coverage buckets).
+- **All competition/show widgets** — PrepPace, PeakWeek (`daysOut = totalDays + 1`
+  mapping + `isPast` self-hide), WeeklyScorecard (orphan-aware meal count via
+  `countLoggedMeals`), PrepGuidance, QuickStats, Sleep, Supplement, Condition, Posing.
+  Every per-day/percent divisor guarded; all `localStorage` **reads** try/catch-wrapped;
+  all log writes route through the guarded `localStore` (createLocalStore) seam.
+- **Every weeks-out display surface** — NavSidebar, QuickStatsWidget, Progress
+  (`weeksUntil` fractional for projection vs `getShowCountdown().weeks` for the label),
+  Training tab inline countdown, Education timeline, Settings "My Shows". All derive
+  the displayed weeks-out from the canonical floor-based helpers.
+- **Check-in week logic** — `ipc/checkinHandlers.ts` submit / submitMissed / update:
+  duplicate-same-day rows rejected on all three entry points; chronological
+  `week_number` renumbering (`priorCount+1` + shift) is consistent.
+- **checkinEngine trend** — `weightTrendPct` (Theil–Sen median of pairwise per-week
+  slopes) skips non-positive x-gaps (same-day dupes can't divide by zero), guards
+  0/non-finite bodyweight, falls back to the single-week delta when <2 priors.
+- **Nutrition engine clamps (spot-check, always in scope)** — confirmed `buildMeals`
+  defensively resolves+clamps `snack_count` (0–20, finite) at the shared seam, and
+  **both** `buildMeals`/`buildMealsPublic` callers (generateNutritionPlan at the
+  engine entry; the AI `applyAIRequest` recalc at planHandlers.ts:1084) pass
+  `clampMealCount(...)` (finite 1–20), so neither `mainCount` nor `snackCount` can go
+  NaN/negative/huge even from a hand-edited DB cell or untrusted model output.
+
+**Empirical consistency check:** scripted the four weeks-out formulas actually used in
+the app (`getShowCountdown().weeks`, `weeksUntilShow`, the Training tab's `Math.round`
+day-diff, and `buildPrepTimeline`'s `currentWeek`) across day-offsets −2…+120 with an
+afternoon "now" (worst case for time-of-day drift). **All four agree on every upcoming
+offset (0 mismatches)** — the single most important prep metric is provably consistent
+across Sidebar / QuickStats / Progress / Training / Education / Settings.
+
+### Observations recorded as NON-bugs (so future runs don't re-chase them)
+- **`localStorage.setItem` in the two milestone-checkbox toggles**
+  (`PrepGuidanceWidget.tsx:30`, `Education/index.tsx:319`) is not wrapped in try/catch
+  while the matching reads are. In a browser this would be a missing-error-handling
+  nit (QuotaExceeded / disabled storage), but the app is Electron (reliable localStorage,
+  ~MB quota, tiny boolean-array values) so the write is practically unreachable as a
+  throw, and hand-edited/corrupt values are already neutralized on the guarded read.
+  Not a reachable defect — left as-is.
+- **Training tab "Show Day Countdown" card hides on the show day itself**
+  (`Training/index.tsx:351`, `if (totalDays <= 0) return null`) while QuickStats /
+  Sidebar show "Show Day!". This is a cosmetic/UX inconsistency (one card absent for
+  one day; no wrong value rendered, and it correctly hides for past shows) — out of
+  scope (cosmetic), not a data-correctness bug. Left as-is.
+
+### STEP 3–4 — No fix
+No real, reachable defect was found in area (f) or the engines spot-checked. Per the
+routine, no code was changed and no fix was fabricated. Baseline remained green
+throughout (tsc / 687 tests / build all PASS). Working tree holds only this report entry.
+
+### Coverage note for next run
+Area (f) shows/competition + date/week logic is clean (deep-audited 12-15, weeks-out
+consistency proven). Least-recently *deeply* audited next: **(d) onboarding + Settings +
+reset + data lifecycle** (last 12-13) and **(a) nutrition engine + Diet flows** (last
+12-13 #2; clamps spot-checked clean this run). Rotate to one of those. (b) training was
+12-14, (c) Progress/check-in was 12-14 #2, (e) widgets+localStorage was deep-audited 12-14 #2.
+
+---
+
 ## Run: 2026-12-14 #2 ([FIX] — area (c) check-in + Progress + adaptive nutrition: the Progress "Diet Consistency" 8-week chart counted a week's logged meals with a RAW `completions.filter(dateInRange).length` while its `target` used the current meal count, so past-day ORPHANED completions (left after a meal-count reduction — `clearOrphanedMealCompletions` purges only `date >= today`) inflated a week past target: "42/28 meals", bar clamped green at 100%, and the Progress adherence streak over-credited weeks that weren't actually compliant)
 
 ### STEP 0 — Requested changes
