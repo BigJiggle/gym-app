@@ -1,5 +1,68 @@
 # Change Agent Report
 
+## Run: 2026-12-16 #2 (NO BUG FOUND — area (e) widgets + localStorage stores deep-audited end-to-end; all stores clamp/sanitize, all widgets guard division/NaN/dates/corrupt data; the one raw-count inconsistency is provably unreachable)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (all 13 done). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (687 tests, 119 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Bug hunt (area (e): widgets + localStorage stores)
+Last run audited (b) training + (c) adaptive, so this run rotated to **(e) widgets +
+localStorage stores** (last primary-audited 2026-12-10). Audited deeply:
+
+**localStorage store infrastructure — all hardened:**
+- `localStore.ts` (`createLocalStore`) — top-level shape guard (rejects valid-JSON-wrong-shape like `null`/`{}`/`5`), per-entry `sanitize` hook, stable snapshot cache, try/catch on read.
+- `createWidgetStore.ts` + `useWidgets.ts` — unknown-id drop, de-dupe (no duplicate React keys), `reorder` bounds-guarded, non-array fallback, v2 migration guarded.
+- `competitionLogs.ts` — posing (`clampPosingMinutes` [1,120]), sleep (`clampSleepHours` (0,24]), condition/supplement entry sanitizers drop malformed rows at the load seam; write seams clamp identically.
+- `cardioStore.ts` — `clampCardioMinutes` [1,180] at write + load, legacy-row migration, string-minutes coercion, persist-back on repair.
+- `water.ts`/`useWaterLog.ts` — `clampWaterMl` [0,5000] and `clampWaterTargetMl` [1000,5000] at every read/write/display seam; shared-key desync between Dashboard and Diet already closed.
+- `DailyWeighInWidget` `parseDailyWeightLog` — array + per-entry guard, finite weight 30–300 kg, write-seam range check.
+- Education posing streak (`computePosingStreak`) — Set-based date compare, in-progress-today not a break, 366-day look-back cap (no infinite loop), corrupt dates simply don't match.
+- Education/PrepGuidance milestone checkboxes + GroceryList checked-names — all try/catch + `Array.isArray` guarded.
+
+**Widget math/date/empty-state guards — all present:**
+- Every percentage/average division (TodaysMacros, TodaysMeals, WeeklyVolume, SessionsWeek, WeeklyScorecard, RecentCheckins, SupplementWidget, SleepWidget, PrepPace) guards its denominator (`> 0 ? … : 0/null`) → no NaN/Infinity/`width:"NaN%"`.
+- `NextMealWidget`'s `meal.time.split(':')` is safe: `normalizeMeals` (the `plan:getDiet` read seam) forces every `time` to match `/^\d{1,2}:\d{2}$/` or defaults `'12:00'`.
+- Dates are timezone-stable everywhere: widgets using `toLocaleDateString('en-CA')` directly and those using `localDateStr()` resolve identically (`localDateStr` *is* `toLocaleDateString('en-CA')`); week math uses DST-safe calendar arithmetic.
+- Drag-reorder (`WidgetZone`/`TabWidgetZone`): cancelled drags (release over source / empty space) are no-ops; real-index reorder across hidden competition-only widgets is correct; `reorder` bounds-guarded.
+
+**One inconsistency investigated and ruled OUT as a bug (not reachable):**
+`TodaysMacrosWidget` shows `mealsEaten = todayDone.length` (raw) for the "N/total meals"
+badge, where every other meal-count surface uses the orphan-safe `countLoggedMeals`
+(meal_index must map to the current plan). A raw count could in principle read "6/4"
+after a mid-day meal-count reduction left today-orphans in the store. But it is
+**unreachable**: (a) `clearOrphanedMealCompletions` purges `date >= today` on EVERY
+meal-count-change path (Settings regenerate, Diet prefs/regenerate/refine, show change —
+verified all 8 call sites), so today's orphans never persist in the DB; and (b) a
+meal-count change can only be initiated from the Settings or Diet route, which unmounts
+the Dashboard — on return the Dashboard's `[user?.id]` mount effect re-runs
+`loadMealCompletions`, refreshing the store from the already-purged DB. No Dashboard
+widget creates orphans. So the raw count always agrees with reality on screen. Left
+unchanged per "do not fix correct code / only fix real reachable defects."
+
+### STEP 3 — Fix
+None. No real, reachable defect found in area (e).
+
+### STEP 4 — Verification (no code changed; baseline re-confirmed PASS)
+- `npx tsc --noEmit` → PASS
+- `npm test` → PASS (687)
+- `npx electron-vite build` → PASS
+
+### STEP 5 — Report
+Area (e) widgets + localStorage stores is clean and hardened — every store clamps and
+sanitizes at both write and load seams, every widget guards division/NaN/empty/corrupt
+input, dates are timezone-stable, and drag-reorder handles cancelled drags. The only
+style inconsistency (TodaysMacrosWidget raw count) is provably unreachable and was left
+untouched. No fix this run; recorded the audit so coverage stays visible across runs.
+
+---
+
 ## Run: 2026-12-16 (NO BUG FOUND — area (b) training engine + workout/session flows deep-audited end-to-end; area (c) adaptive check-in engine spot-checked; all SCOPE error paths already guarded)
 
 ### STEP 0 — Requested changes
