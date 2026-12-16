@@ -1,5 +1,78 @@
 # Change Agent Report
 
+## Run: 2026-12-16 (NO BUG FOUND — area (b) training engine + workout/session flows deep-audited end-to-end; area (c) adaptive check-in engine spot-checked; all SCOPE error paths already guarded)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (all 13 queued
+items checked off; last landed 2026-07-07). Proceeded to the bug hunt.
+
+### STEP 1 — Regression guard
+No regressions. On a clean pull of `master` (`npm ci` with
+`ELECTRON_SKIP_BINARY_DOWNLOAD=1`):
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (687 tests, 119 files)
+- `npx electron-vite build` → PASS
+
+### STEP 2 — Bug hunt — NO REAL BUG FOUND
+Rotated off last run's areas (d)+(a) (and (f) the run before). Deep-audited
+**area (b): training engine + workout/session flows** — the area least-recently
+given a dedicated full audit (last 12-14). Traced every SCOPE error path across:
+
+- **`electron/services/trainingEngine.ts`** (652 lines) — generation entry
+  `generateTrainingPlan` and all five split builders (PPL / upper-lower / Arnold /
+  bro / full-body). All three untrusted numeric inputs (`training_frequency`,
+  `exercises_per_session`, `sets_per_exercise`/`max_sets_per_exercise`) are
+  clamped/`undefined`-floored at the entry so no path can emit a zero-exercise or
+  zero-set (un-loggable) session; `normalizeExercises` and `clampWeeksTotal`
+  guard the corrupt/AI-output seams.
+- **`electron/ipc/workoutHandlers.ts`** — every IPC handler
+  (start/logSet/complete/skip/active/history/sessionSummary/updateSet/deleteSet/
+  saveSetsBatch/cancelWorkout). `sanitizeReps`/`sanitizeWeightKg` clamp both tails
+  (negative → 0, huge → 9999) at every write seam; `undefined`→NULL coercion is
+  consistent.
+- **`electron/ipc/planHandlers.ts`** — `plan:updateSession` rejects an empty
+  session (`EMPTY_SESSION`); `plan:getTraining` heals both the `exercises` cell
+  (`normalizeExercises`) and the scalar `weeks_total` (`clampWeeksTotal`) at the
+  read seam; refine/AI write paths round-trip back through those heals.
+- **`src/pages/Training/`** — `WorkoutSession.tsx` (live logging, rest-timer
+  effect dependency, PR detection via `detectNewPRs` against all-time best, batch
+  save with kg conversion), `WorkoutLogEditor.tsx` (auto-save, kg↔display
+  round-trip, pending-row logging), `SessionEditor.tsx` (reorder/add/remove,
+  `clampSetCount` on the Sets input, empty-session Save disabled), `index.tsx`
+  (auto-resume, PR/last-perf memos, prep-% = `weeksDone/(weeks_total||20)`,
+  `WorkoutStats.tsx` tonnage/adherence/e1RM charts — all `/ 0` denominators
+  guarded).
+- **Training utils** — `exerciseTrend`, `trainingStreak`, `weeklySessionProgress`,
+  `topSetByExercise`, `prevSessionLog`, `detectNewPRs`, `clampSetCount`,
+  `parseRepMidpoint`, `trainingBurn` (MAX_SESSION_MINUTES cap + shared bodyweight
+  source). All use the identical falsy `!reps_actual`/`!weight_kg` strength guard,
+  so no surface disagrees with another.
+- **Training widgets** — `TodaysSessionWidget`, `TrainingVolumeWidget`,
+  `SessionsWeekWidget`. Day-of-week ↔ `DAY_NAMES` index mapping correct;
+  `net kcal/day` divisor is the early-returned-nonzero `thisWeekLogs.length`.
+- **App-wide division scan** — every `x / length|count|target|…` denominator in
+  `src/` is either statically non-zero or guarded by a `> 0` / early-return check
+  (verified `GroceryList`, `RecentCheckinsWidget`, `Diet/index` avg-daily,
+  all macro/water/MEV percent bars).
+- **Area (c) spot-check** — `electron/services/checkinEngine.ts`:
+  `weightTrendPct` (Theil–Sen median) skips non-positive x-gaps (same-day
+  dupes → no ÷0 → Infinity), guards non-finite/≤0 bodyweight, and needs ≥2 priors;
+  `calculateAdjustments` recovery-note retraction is consistent with the applied
+  `calories_delta`.
+
+Every reachable user-induced / backend error path in area (b) is already
+guarded by prior runs' fixes. No real, reachable defect found — no fabricated
+fix made (per the routine's rules).
+
+### STEP 4 — Verification (unchanged / all PASS)
+tsc / tests (687) / build all green. Working tree clean apart from this report
+entry; nothing else to commit.
+
+Coverage note for next run: area (b) training is now freshly + deeply audited
+(clean). Least-recently *deeply* audited areas are now (e) widgets +
+localStorage stores (last full pass well before the 12-15 spot-check) and (c)
+check-in + Progress (last fix 12-14 #2) — rotate there next.
+
 ## Run: 2026-12-15 #2 (NO BUG FOUND — areas (d) onboarding/Settings/reset/data-lifecycle + (a) nutrition engine deep-audited; DB foreign-key cascade verified empirically as correct)
 
 ### STEP 0 — Requested changes
