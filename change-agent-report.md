@@ -1,5 +1,56 @@
 # Change Agent Report
 
+## Run: 2026-12-17 #2 (NO BUG FOUND — area (f) shows/competition + date/week logic deep-audited end-to-end; every reachable error path already guarded)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (all 13 done). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (689 tests, 120 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (f) shows/competition + date/week logic
+Rotated off the last three runs (12-17 #1 = (a) nutrition, 12-16 #2 = (e) widgets, 12-16 = (b) training); (f) was the oldest-uncovered primary. Deep-read the whole area end-to-end:
+
+**Date/week utilities (`src/utils/dates.ts`, `electron/services/showDates.ts`):**
+- `localDateStr`/`parseLocalDate`/`addDays`/`weekStartMonday` — all local-timezone, DST-safe via calendar-day arithmetic (not `n*86400000` ms).
+- `getShowCountdown` — clamps `totalDays` at 0 for a past show, exposes `isPast` separately (distinguishes today from yesterday), noon-anchored → UTC/DST-immune.
+- `weeksUntilShow`/`localToday` — local-midnight math mirrors the UI countdown so generated-plan weeks-out never drifts below the displayed value by time-of-day; never uses SQLite UTC `date('now')`.
+
+**Show handlers (`electron/ipc/showHandlers.ts`):** `syncPrimaryToNearest`, `persistProfileShowDate`/`persistProfileDivision` (malformed dates regex-rejected; derived `users.show_date`/`division` always rebuilt from the `shows` source-of-truth so edits survive relaunch), `shows:add/update/delete/cancelShow/setPrimary` (diet regenerated ONLY when the PRIMARY context actually moves — no needless churn of meal customizations; past-show-as-primary rejected; off-season transition respects `user_modified`).
+
+**Startup transition (`plan:startupRefresh`):** local-date (not UTC) nearest-show select; `showTransitioned` diff; phase/context-change gating; `justWentOffSeason && user_modified` keeps custom plans.
+
+**Check-in week/duplicate logic (`electron/ipc/checkinHandlers.ts`):** one-weigh-in-per-calendar-day enforced on submit / submitMissed / update (duplicate → `DUPLICATE_CHECKIN`); `week_number` kept == chronological rank (submitMissed shifts `>=` rows; update renumbers by (date,id) when the date changes); `previous`/trend windows selected by DATE not insertion id (retroactive back-fills can't feed a backwards signal); `check_in_date` never written null/empty.
+
+**Schedule math (`checkinSchedule.ts`, both copies):** `getNextCheckinDate` anchors weekly/biweekly correctly; `countMissedBetween` returns 0 for a non-finite/≤0 interval (no `for (k<Infinity)` renderer freeze); `effectiveInterval` uses day-of-week/biweekly (7/14), not the stale `interval_days` column (no phantom mid-gap "missed" slot); day-realign loops bounded by a 7-step guard.
+
+**Competition data + timeline (`src/data/competitionPrep.ts`):** `getWeekGuidance` bucketed with no gaps; `buildPrepTimeline` caps far-out shows and still surfaces/flags the current week; `PEAK_WEEK_PROTOCOL` keyed by inclusive `daysOut`.
+
+**Renderer consumers:** `PeakWeekWidget` (`daysOut = totalDays+1`, hides on `isPast`/`>6`, `.find` miss → null), `PrepPaceWidget` & `Progress` (fractional weeks for projection math but canonical floor-based `getShowCountdown().weeks` for the label; `parseTargetWeightKg` guards corrupt target; division denominators guarded; show-day gate uses `isPast` not `weeksToShow!==null`), `QuickStatsWidget`, Training-tab countdown (`totalDays<=0` → null; `prepWeeks = weeks_total || 20` so `prepPct` can't divide by 0), Education timeline + between-shows bridge, `GoalPickerModal`/`plan:selectOffSeasonGoal`/`plan:previewGoalCalories` (goal whitelist; weight clamped so preview == generated plan), Settings "My Shows" form (type=date + required).
+
+**Supporting utils:** `computeWeeksTracked` (min/max span, skips non-finite dates, `<2` → 0) and `computeWeeklyWeightRate` (≥1-week span required, finite guards, null fallback). `normalizeMeals` confirmed to coerce every meal macro to a finite integer, so the check-in meal-scaling path is NaN-safe.
+
+### Not a bug (considered and left alone)
+- `checkin:update` recomputes the stored per-row `adjustments` but does not re-run the diet-plan adaptation that `checkin:submit` does. Editing the latest weigh-in therefore leaves the diet macros at their submit-time values. This is a deliberate product model (the diet adapts on live submit; edits correct the historical record), and auto-regenerating on every edit would discard the athlete's meal swaps/reorders — a behavior change, not a minimal bug fix. Left unchanged.
+- `prevCountdown` in the Education between-shows map is computed but unused (dead local; `noUnusedLocals` is off so tsc is clean). Cosmetic lint, out of scope ("no speculative refactors"). Left unchanged.
+
+### STEP 3 — Fix
+None. No real, reachable defect found in area (f).
+
+### STEP 4 — Verification (no code changed; baseline re-confirmed PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (689 tests, 120 files)
+- `npx electron-vite build` → PASS
+
+### STEP 5 — Report
+Area (f) shows/competition + date/week logic is clean and hardened: all date math is local-timezone/DST-safe, every show-context change regenerates the diet exactly once (no churn), week numbering stays == chronological rank, duplicate same-day check-ins are rejected, schedule math guards corrupt intervals against infinite loops, and every renderer division/empty/past-show/corrupt-input path is guarded. The two items above were examined and deliberately left untouched. No fix this run; recorded the audit so coverage stays visible across runs.
+
+---
+
 ## Run: 2026-12-17 ([FIX] — area (a) nutrition engine + Diet flows (+ adaptive-nutrition seam): `checkin:submit` computed the new calorie target as `(dietPlan.calories_target as number) + delta` with NO coercion, so a corrupt/hand-edited/legacy `diet_plans.calories_target` TEXT cell made newCalories a string-concat → NaN, the diet UPDATE bound NaN as NULL, and the NOT NULL constraint threw AFTER the weekly_checkins row had already committed (no transaction) — the check-in recorded but the handler surfaced a raw DB error and the plan never healed)
 
 ### STEP 0 — Requested changes
