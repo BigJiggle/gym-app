@@ -137,7 +137,19 @@ export function registerCheckinHandlers(ipcMain: IpcMain): void {
       // goals like bulk/maintain (and an "on track" cut) leave calories_delta at 0,
       // but protein/fat targets are derived straight from bodyweight and must still
       // track the athlete's latest weigh-in even when the calorie target doesn't move.
-      const newCalories = Math.max(1200, (dietPlan.calories_target as number) + adjustments.calories_delta)
+      // Coerce the stored target before adding the delta. calories_target is the same
+      // reachable corruption surface getDiet / recalculateMacros / refineDiet already
+      // defend (user-accessible SQLite, hand-edited / legacy / pre-sanitize rows — SQLite
+      // being dynamically typed, an INTEGER NOT NULL cell can still hold non-numeric
+      // TEXT). Read verbatim, a text value makes `(x as number) + delta` a STRING concat
+      // ("corrupt" + 0 → "corrupt0" → Math.max coerces to NaN; or a numeric "2000" → the
+      // absurd "2000150"), so newCalories goes NaN and the UPDATE below binds NaN as NULL
+      // → "NOT NULL constraint failed: diet_plans.calories_target" throws AFTER the
+      // weekly_checkins row was already inserted (no transaction) — the check-in records
+      // but the handler surfaces a DB error and the plan never heals. The ratio divisor on
+      // the very next lines already uses `Number(…) || 0`; mirror it here so newCalories
+      // floors to MIN_CALORIE_TARGET instead. Identity for any valid stored target.
+      const newCalories = Math.max(1200, (Number(dietPlan.calories_target) || 0) + adjustments.calories_delta)
       // Use the just-submitted weigh-in (current bodyweight), not the stale onboarding
       // weight on the user record — protein/fat targets must track the athlete's
       // actual weight as it changes week to week through their cut. Guard against a

@@ -1,5 +1,54 @@
 # Change Agent Report
 
+## Run: 2026-12-17 ([FIX] — area (a) nutrition engine + Diet flows (+ adaptive-nutrition seam): `checkin:submit` computed the new calorie target as `(dietPlan.calories_target as number) + delta` with NO coercion, so a corrupt/hand-edited/legacy `diet_plans.calories_target` TEXT cell made newCalories a string-concat → NaN, the diet UPDATE bound NaN as NULL, and the NOT NULL constraint threw AFTER the weekly_checkins row had already committed (no transaction) — the check-in recorded but the handler surfaced a raw DB error and the plan never healed)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (all 13 done). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard
+Clean pull of `master` (`npm ci` with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`):
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (687 tests, 119 files)
+- `npx electron-vite build` → PASS
+
+No regressions.
+
+### STEP 2 — Area audited: (a) nutrition engine + Diet flows (rotating off 12-16 #2's (e) / 12-16's (b); (a) was the oldest-covered primary, last 12-13)
+Deep-read the whole area end-to-end: `nutritionEngine.ts` (buildMeals, getMealTemplates, calcBMR/clampWeightKg, sanitizeCalorieTarget/sanitizeMacroGrams/normalizeMeals, previewGoalCalories, getPhaseAwareDeficit), the Diet page (`src/pages/Diet/index.tsx` macro/consumed/refeed math, prefs save, swap/reorder), `GroceryList.tsx`, `WeeklyMealView.tsx`, `swapAlternatives.ts`, `refeed.ts`, `mealCompletions.ts`, `TodaysMacrosWidget.tsx`, and the diet IPC handlers (`plan:getDiet` / `recalculateMacros` / `refineDietWithPrompt` / `swapMeal` / `reorderMeals`). Then traced the **adaptive-nutrition seam** that writes the diet from a check-in (`checkin:submit` / `submitMissed` / `update`, `checkinEngine.ts`). All the rule-based engine and renderer paths were already fully guarded by prior runs — the one remaining gap was in `checkin:submit`'s calorie write.
+
+### The bug (`electron/ipc/checkinHandlers.ts:140`, now ~152)
+`diet_plans.calories_target` is the same reachable corruption surface `plan:getDiet` / `plan:recalculateMacros` / `plan:refineDietWithPrompt` already defend (user-accessible SQLite; dynamically typed, so an `INTEGER NOT NULL` cell can still hold non-numeric TEXT — hand-edited / legacy / pre-sanitize rows). On every check-in, `checkin:submit` recalculates the plan:
+
+```
+const newCalories = Math.max(1200, (dietPlan.calories_target as number) + adjustments.calories_delta)
+```
+
+The cast is a compile-time no-op; at runtime a TEXT cell is a JS string, so `"corrupt" + 0` → `"corrupt0"` → `Math.max(1200, "corrupt0")` coerces to **NaN** (a numeric string like `"2000"` instead concatenates to the absurd `"2000150"`). newCalories NaN → `carbs_g` NaN → the diet `UPDATE` binds NaN, which node-sqlite3-wasm stores as NULL → **`NOT NULL constraint failed: diet_plans.calories_target`** throws. Crucially this throw lands **after** the `weekly_checkins` INSERT at the top of the handler has already committed (the handler is not wrapped in a transaction): the check-in is recorded, but the renderer gets a raw SQLite error (the Check-In success screen has no error boundary) and the corrupt plan is left exactly as it was. The ratio divisor two lines down *already* used `Number(dietPlan.calories_target) || 0` — the newCalories line was the one consumer that skipped the same guard.
+
+Verified by driving the REAL handler against an in-memory DB: a `'corrupt'` target throws `NOT NULL constraint failed` while `weekly_checkins` count = 1 and the plan still reads `'corrupt'`.
+
+### STEP 3 — Fix
+`electron/ipc/checkinHandlers.ts` — coerce before adding, mirroring the ratio-divisor guard on the next lines:
+
+```
+const newCalories = Math.max(1200, (Number(dietPlan.calories_target) || 0) + adjustments.calories_delta)
+```
+
+`'corrupt'`/NaN → `Number(…)` NaN → `|| 0` → 0 → `Math.max(1200, 0 + delta)` = **1200**, so the plan heals to the floor instead of throwing. Identity for any valid stored target (e.g. 2400 − 100 = 2300). Minimal, one-line, at the write seam.
+
+### Tests
+`tests/unit/checkinSubmitCorruptTarget.test.ts` (+2) — exercises the real `checkin:submit` handler on an in-memory node-sqlite3-wasm DB:
+1. a non-numeric TEXT `calories_target` no longer throws; the plan heals to a finite target ≥ 1200 (and finite carbs) and the check-in is recorded exactly once;
+2. a normal 2400-kcal on-track cut is left unchanged (identity), protein tracks the new weigh-in.
+Confirmed the test FAILS without the fix (`NOT NULL constraint failed`) and PASSES with it.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (689 tests, +2 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-16 #2 (NO BUG FOUND — area (e) widgets + localStorage stores deep-audited end-to-end; all stores clamp/sanitize, all widgets guard division/NaN/dates/corrupt data; the one raw-count inconsistency is provably unreachable)
 
 ### STEP 0 — Requested changes
