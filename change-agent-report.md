@@ -1,5 +1,58 @@
 # Change Agent Report
 
+## Run: 2026-12-18 ([FIX] — area (d) onboarding + Settings + data lifecycle, into the AI Assistant write seam: `plan:applyAIRequest` wrote the untrusted LLM `settingChanges` values for the three CHECK-constrained users columns (`goal`, `equipment_access`, `activity_level`) straight into a raw UPDATE with NO enum validation, so an off-enum value threw `CHECK constraint failed` and rejected the WHOLE request)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (all 13 done). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (689 tests, 120 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (d) onboarding + Settings + reset + data lifecycle
+Rotated off the last four runs (12-17 #2 = (f), 12-17 = (a), 12-16 #2 = (e), 12-16 = (b)); (d) was the oldest-covered primary (last 12-13). Deep-read the whole area end-to-end and confirmed it already hardened:
+
+**Onboarding (`src/pages/Onboarding/*`):** `useOnboarding` defaults; `validateStep` (name/age 16–80/height 100–250/weight 30–300/experience required); all 6 steps + AI-setup — `Step1Personal` ft/in round-then-split + kg/lb conversions guard `||0`; `Step4Nutrition`/`Stepper` clamp meals 1–20 / snacks 0–20, commit only finite clamped integers; `Step2Goals` competing toggle clears show_date/division together; `Step6Review` pure display. `handleSubmit` persists API key before generation, creates the show row only when a show_date was entered, navigates before plan gen.
+
+**Settings (`src/pages/Settings/index.tsx`):** edit-profile form re-syncs from the store on open; Division/Show Date intentionally NOT edited here (derived columns); imperial height/weight conversions; `handleSaveProfile` drops body_fat on blank; My Shows add/cancel/delete; Reset double-confirm.
+
+**Write seams (`electron/ipc/userSanitize.ts`, `userHandlers.ts`, `settingsHandlers.ts`):** `sanitizeUserUpdate` clamps meal/snack/body-fat/age/height/weight/training-frequency/exercises/sets, drops `undefined` + non-finite, strips derived show_date/division; `sanitizeUserCreate` drops an orphaned division; `safeJsonArray`/`parseUser` tolerate corrupt TEXT cells; `user:resetAll` snapshots check-in weigh-ins before the cascade delete.
+
+**Data lifecycle (`src/utils/resetData.ts`, `src/store/userStore.ts`, `settingsStore.ts`):** `resetLocalData`/`mergeWeighIns` preserve weigh-in + water logs, validate canonical YYYY-MM-DD dates, hard-reload after reset; `settingsStore` merges DEFAULTS.
+
+**DB (`electron/database/schema.ts`, `db.ts`):** 13 migrations consistent (v9 users-table rebuild column lists match); migration runner never rethrows (a failed migration can't wipe data); `initDb` lock-clear-then-retry preserves the file; `namedParams` undefined→null.
+
+### The bug (`electron/ipc/planHandlers.ts` — `plan:applyAIRequest`, action `update`)
+`settingChanges` is **untrusted LLM output**. The handler already defends it against hallucinated column names (`ALLOWED_COLUMNS`), non-finite `maxSetsOverride`, malformed JSON-array cells (`safeJsonArray`), and out-of-range numeric values (`NUMERIC_BOUNDS`) — but it wrote the three columns that carry a DB **CHECK constraint** straight into a raw `UPDATE users SET …` with no enum check:
+
+```
+users.goal             CHECK(goal IN ('cut','maintain','recomp','bulk'))
+users.equipment_access CHECK(equipment_access IN ('full_gym','home','minimal'))
+users.activity_level   CHECK(activity_level IN ('sedentary','light','moderate','active'))
+```
+
+A plausible AI deviation — the user says *"I train at a commercial gym"* and Claude returns `equipment_access:"commercial_gym"` (or any value outside the enum for goal/activity) — made the UPDATE throw `CHECK constraint failed: …`. Verified against the real schema in an in-memory node-sqlite3-wasm DB. That raw SQLite error propagates out of the handler to the AI Assistant UI (opaque message) and — because the setting-change UPDATE is a single statement — rejects the **entire** request, discarding any valid changes bundled in the same `settingChanges`. This is the exact "treat LLM output as untrusted" posture the rest of this handler is built on; the CHECK-constrained enum columns were the one category left unguarded.
+
+### STEP 3 — Fix
+`electron/ipc/planHandlers.ts` — add an `ENUM_VALUES` map (mirroring the schema CHECKs) to the `settingChanges` application loop, right beside the existing `NUMERIC_BOUNDS` clamp. An in-enum value is applied; an out-of-enum value is **dropped** (skipped like a hallucinated column) so it can neither throw a CHECK violation nor sink a request whose other changes are valid. Minimal, at the write seam, consistent with the surrounding guards.
+
+### Tests
+`tests/unit/applyAIRequestEnumGuard.test.ts` (+3) — drives the REAL `plan:applyAIRequest` handler against an in-memory DB with `processAIRequest` mocked to return `action:'update'`:
+1. an invalid `equipment_access` ("commercial_gym") no longer throws; the stored value is left unchanged;
+2. an invalid `activity_level` bundled with a valid `meal_count:6` — the bad enum is dropped, the valid change still applies;
+3. a valid enum change (`equipment_access:'home'`, `goal:'maintain'`) is still applied.
+Confirmed tests 1 & 2 FAIL without the fix (`CHECK constraint failed`) and all 3 PASS with it.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (692 tests, +3 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-17 #2 (NO BUG FOUND — area (f) shows/competition + date/week logic deep-audited end-to-end; every reachable error path already guarded)
 
 ### STEP 0 — Requested changes

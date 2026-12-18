@@ -907,6 +907,24 @@ Ensure every exercise respects the constraints above while maintaining phase-app
           changes[k] = JSON.stringify(next)
           continue
         }
+        // Untrusted LLM output: these three columns carry a DB CHECK constraint
+        // (users.goal / equipment_access / activity_level). A hallucinated or
+        // off-enum value — e.g. the user says "I train at a commercial gym" and
+        // Claude returns equipment_access:"commercial_gym" — would make the raw
+        // UPDATE below throw `CHECK constraint failed`, surfacing an opaque SQLite
+        // error and rejecting the ENTIRE request (even valid changes alongside it).
+        // Drop an out-of-enum value like a hallucinated column so a bad enum can
+        // neither throw nor sink a request whose other changes are fine. Values
+        // mirror the schema CHECKs exactly.
+        const ENUM_VALUES: Record<string, Set<string>> = {
+          goal: new Set(['cut', 'maintain', 'recomp', 'bulk']),
+          equipment_access: new Set(['full_gym', 'home', 'minimal']),
+          activity_level: new Set(['sedentary', 'light', 'moderate', 'active']),
+        }
+        if (k in ENUM_VALUES) {
+          if (typeof v === 'string' && ENUM_VALUES[k].has(v)) changes[k] = v
+          continue
+        }
         const NUMERIC_BOUNDS: Record<string, [number, number]> = {
           // Meals: 1–20 to match onboarding / Settings / the engine. A tighter
           // 3–6 cap here silently overrode a user's explicit "give me 8 meals".
