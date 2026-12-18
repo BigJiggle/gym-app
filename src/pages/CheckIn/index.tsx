@@ -336,12 +336,15 @@ export default function CheckIn() {
   const [missedBannerOpen, setMissedBannerOpen] = useState(false)
 
   // Prefer last check-in weight over profile weight so users see their recent number
+  const kgToWeightDisplay = (kg: number) =>
+    isImperial ? Math.round(kg / 0.453592 * 10) / 10 : kg
   const defaultWeightKg = latestCheckin?.weight_kg ?? user?.weight_kg ?? 80
-  const defaultWeight = isImperial
-    ? Math.round(defaultWeightKg / 0.453592 * 10) / 10
-    : defaultWeightKg
+  const defaultWeight = kgToWeightDisplay(defaultWeightKg)
 
   const [weightDisplay, setWeightDisplay] = useState(String(defaultWeight))
+  // Tracks whether the user has typed into the Bodyweight field, so the
+  // load-sync effect below never clobbers an in-progress entry.
+  const [weightEdited, setWeightEdited] = useState(false)
   const prefillCm = (cm: number | null | undefined) =>
     cm != null ? (isImperial ? String(Math.round(cm / 2.54 * 10) / 10) : String(cm)) : ''
   const [waistDisplay, setWaistDisplay] = useState(prefillCm(latestCheckin?.waist_cm))
@@ -432,6 +435,22 @@ export default function CheckIn() {
       setAutoFillMeals({ actual: actualMeals, expected: expectedMeals })
     }).catch(() => {})
   }, [user?.id, latestCheckin?.id, dietPlan?.id])
+
+  // Re-sync the Bodyweight prefill when the last check-in loads AFTER mount.
+  // The `weightDisplay` useState initializer captures the store value at mount;
+  // when the app is reloaded directly on /checkin the store is empty then, so the
+  // field would show the profile/onboarding weight while the "Pre-filled from
+  // Week N" caption (rendered reactively once latestCheckin arrives) claims the
+  // last check-in — a value shown that doesn't match what's stored. Sync the field
+  // to the real last weigh-in when it arrives, but ONLY while the user hasn't typed
+  // into it: filling a missed "since last" slot inserts a newer-dated row that
+  // changes latestCheckin, and re-prefilling then would clobber an in-progress entry.
+  useEffect(() => {
+    if (latestCheckin && !weightEdited) {
+      setWeightDisplay(String(kgToWeightDisplay(latestCheckin.weight_kg)))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [latestCheckin?.id, isImperial, weightEdited])
 
   if (!user) return null
   if (checkingInterval) {
@@ -938,7 +957,7 @@ export default function CheckIn() {
               type="number"
               step="0.1"
               value={weightDisplay}
-              onChange={(e) => setWeightDisplay(e.target.value)}
+              onChange={(e) => { setWeightDisplay(e.target.value); setWeightEdited(true) }}
               placeholder={isImperial ? '185.0' : '84.0'}
               required
               autoFocus

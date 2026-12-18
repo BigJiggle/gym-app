@@ -1,5 +1,50 @@
 # Change Agent Report
 
+## Run: 2026-12-18 #2 ([FIX] — area (c) check-in + Progress + adaptive nutrition: the Check-In open form's Bodyweight field prefilled via a `useState` initializer that captured the store's `latestCheckin` AT MOUNT, so when the app is reloaded directly on `/checkin` with an empty store the field shows the profile/onboarding weight while the "Pre-filled from Week N" caption — rendered reactively once `latestCheckin` loads — claims the last check-in: a value shown that doesn't match what's stored)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (all 13 done). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (692 tests, 121 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (c) check-in + Progress + adaptive nutrition
+Rotated off the last five runs (12-18 #1 = (d), 12-17 #2 = (f), 12-17 #1 = (a), 12-16 #2 = (e), 12-16 = (b)); (c) was the oldest-uncovered primary. Deep-read the whole area end-to-end and confirmed it otherwise hardened:
+
+**Engine (`electron/services/checkinEngine.ts`):** `parseAdjustments` (corrupt/legacy `{}`/non-JSON cell → safe shape, no `.notes.map` crash); `clampCheckinWeightKg` (30–300 write clamp); `weightTrendPct` (Theil–Sen median of pairwise per-week slopes — robust to a noisy weigh-in on any slot, skips non-positive x-gaps so a same-day duplicate can't divide by zero, filters non-finite, cadence-normalized by real dates with an index fallback, `<2` priors → null single-week fallback); the stall-note retraction when low recovery cancels a staged −100 (note matches applied delta). 29 engine tests cover too-fast / stall / on-track / recovery-cancel / water-spike / dehydration-low / biweekly cadence / NaN filtering.
+
+**Handlers (`electron/ipc/checkinHandlers.ts`):** submit/submitMissed/update all clamp weight at the seam, enforce one-weigh-in-per-calendar-day (`DUPLICATE_CHECKIN`), coerce a corrupt `calories_target` before the delta (`Number(...)||0`, floors at 1200), read meals through `normalizeMeals` (heals a droppable null entry, keeps targets↔meals in sync), derive protein/fat from the just-submitted clamped weight, and keep `week_number == chronological rank` (submitMissed shift; update renumbers by (date,id) on a date change). `previous`/trend windows selected by DATE (retroactive back-fills can't feed a backwards signal). Null/empty `check_in_date` dropped so the NOT NULL column is never violated.
+
+**Progress (`src/pages/Progress/index.tsx`) + CheckIn (`src/pages/CheckIn/index.tsx`) + widgets/charts:** `computeWeeklyWeightRate`/`computeWeeksTracked` guard `<2`/non-finite/span; `computeEstimatedBF` clamped 3–60 (no NaN even at weight 0); `showActive`/projection gated on `getShowCountdown().isPast` (canonical floor-based weeks-out; no afternoon-of-show-day flip); every division/empty/past-show/corrupt-input path guarded; `buildWeightChartData` seeds the projection endpoint; `MeasurementsChart` needs ≥2 points; `CheckinFeedbackWidget`/`RecentCheckinsWidget` read normalized `adjustments`; the store reloads the diet plan after submit (no desync). The two `checkinSchedule` copies are **logically identical** (only comments differ; the main copy additionally carries `getNextCheckinDate`).
+
+### The bug (`src/pages/CheckIn/index.tsx` — open-form Bodyweight prefill)
+`const [weightDisplay, setWeightDisplay] = useState(String(defaultWeight))` where `defaultWeight` is derived from `latestCheckin?.weight_kg ?? user?.weight_kg`. A `useState` initializer runs ONCE at mount. The page loads check-in history in its own mount effect, so when the app is reloaded directly onto `/checkin` (zustand store is in-memory and empty after a reload / data-reset hard-reload), `latestCheckin` is still `null` at mount → the field initializes to the **profile/onboarding weight**. Moments later `loadCheckinHistory` populates `latestCheckin`, and the `Pre-filled from {Week N} · {date}` caption (line ~965, rendered reactively) appears — now **claiming a prefill the field never received**. The user sees the onboarding weight under a caption asserting it's their last weigh-in (and the "X kg from last check-in" delta computes off that stale value). Reachable on any reload/first-load that lands on `/checkin` with an unpopulated store.
+
+### STEP 3 — Fix
+Re-sync the Bodyweight field to `latestCheckin.weight_kg` (unit-converted) in an effect keyed on `latestCheckin?.id` — but only while the user hasn't typed into it. A new `weightEdited` flag (set in the input's `onChange`) guards the sync so an in-progress entry is never clobbered: filling a missed "since-last" slot inserts a **newer-dated** row that becomes `latestCheckin`, and re-prefilling after the user started typing would otherwise overwrite their input. Re-syncing an *untouched* field to the new latest is both safe and correct. Scoped to the weight field — the required field with the misleading "Pre-filled from Week N" caption; the optional measurement fields have no such caption, so an empty default there is acceptable and adding per-field touch-tracking for all five would exceed the minimal scope.
+
+### Tests
+`tests/unit/checkinPrefillSync.test.tsx` (+2, jsdom) — mounts `CheckIn` with an empty store (`latestCheckin: null`) and a profile weight (85 kg) distinct from the DB's last check-in (84 kg), `getNextCheckinDate → null` so the OPEN form renders:
+1. after mount effects flush and `loadCheckinHistory` populates the store, the Bodyweight field reads **84** (the last weigh-in), not 85 (profile) — FAILS without the fix (`expected '85' to be '84'`);
+2. after the user types `90`, a newer `latestCheckin` arriving (a filled missed slot) must **not** overwrite the typed `90` — the clobber-safety regression guard.
+Confirmed test 1 FAILS on a clean tree and both PASS with the fix.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (694 tests, +2 new)
+- `npx electron-vite build` → PASS
+
+### Considered and left alone (documented leads, not fixed)
+- The optional measurement prefills share the same mount-time staleness but carry no misleading "pre-filled from" caption, so an empty default is acceptable; left to keep the fix minimal/focused.
+- `checkin:update` recomputes and stores the row's `adjustments` but does not re-run the diet-plan adaptation (deliberate product model, per 12-17 #2). After an edit the row's `adjustments.calories_delta` (shown in RecentCheckinsWidget's "Adj." column) can therefore differ from what was actually applied to the plan — a known consequence of that model, not re-opened here.
+- `checkin:nextAllowed` would throw `RangeError` on `new Date(NaN).toISOString()` if `checkin_interval_days` were non-numeric, but Settings only writes that value from fixed preset buttons (never reachable without a hand-edit) and every renderer caller `.catch()`es it. Left unchanged.
+
+---
+
 ## Run: 2026-12-18 ([FIX] — area (d) onboarding + Settings + data lifecycle, into the AI Assistant write seam: `plan:applyAIRequest` wrote the untrusted LLM `settingChanges` values for the three CHECK-constrained users columns (`goal`, `equipment_access`, `activity_level`) straight into a raw UPDATE with NO enum validation, so an off-enum value threw `CHECK constraint failed` and rejected the WHOLE request)
 
 ### STEP 0 — Requested changes
