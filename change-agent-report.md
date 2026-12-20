@@ -1,5 +1,50 @@
 # Change Agent Report
 
+## Run: 2026-12-20 ([FIX] — area (b) training engine + workout/session flows: `WorkoutSession` identified its per-exercise live state and React children BY NAME, but the read seam `normalizeExercises` coerces every name-less/blank/non-string entry to the fallback name `'Exercise'` and the AI-refine paths persist model sessions verbatim — so ≥2 exercises in one session can share a name. The name-keyed `Map` collapsed them into ONE entry: the duplicate's logged sets were silently dropped on completion, both cards shared one state object, and React saw a duplicate `key`. Fixed by keying state/cards positionally)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (all 13 done). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (694 tests, 122 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (b) training engine + workout/session flows
+Rotated off run 2026-12-18 #2's area (c). Deep-read the full training surface: `trainingEngine.ts` (all split builders + the numeric-input clamps), `workoutHandlers.ts` (write-seam `sanitizeReps`/`sanitizeWeightKg`), the session utils (`trainingStreak`, `weeklySessionProgress`, `prevSessionLog`, `topSetByExercise`, `exerciseTrend`, `trainingBurn`, `clampSetCount`, `parseRepMidpoint`, `detectNewPRs`), the three training widgets, `WorkoutStats`, `WorkoutLogEditor`, `SessionEditor`, `Training/index.tsx`, the `plan:getTraining`/`updateSession`/refine handlers, the training DB schema, and `dates.ts`. Almost everything was already guarded by prior runs; one real defect remained.
+
+### STEP 3 — Bug found (real, reachable) + fix
+
+**Root cause.** `WorkoutSession` (`src/pages/Training/WorkoutSession.tsx`) stored its live per-exercise state in a `Map<string, ExerciseState>` **keyed by `ex.name`**, built initial state with `map.set(ex.name, …)`, rendered `<ExerciseCard key={ex.name} state={exerciseStates.get(ex.name)!}>`, and routed every edit handler (`updateSet`/`markSetDone`/`skipExercise`/`addSet`/`removeSet`) and the completion save (`Array.from(exerciseStates.entries())`) through the name.
+
+Exercise names in a session are **not** guaranteed unique:
+- The read-seam coercer `normalizeExercises` (`electron/services/trainingEngine.ts`) assigns the fallback name `'Exercise'` to **every** entry whose `name` is missing / blank / non-string (its own test asserts three such entries all become `'Exercise'`), so a hand-edited/corrupt `training_sessions.exercises` cell with ≥2 name-less entries produces duplicate names.
+- The AI refine paths (`plan:refineWorkoutWithPrompt`, `plan:applyAIRequest` `refine_workout`) persist the model's returned `exercises` **verbatim** (`JSON.stringify(s.exercises)`), validating only `Array.isArray && length > 0` — never per-entry uniqueness — so a model that emits the same lift twice in one session reaches the UI with a duplicate name.
+
+With a duplicate name, the name-keyed `Map` **collapsed the two exercises into one entry** (second `set()` overwrote the first). Reachable consequences, all in SCOPE (DB↔UI desync / data loss / duplicate same-position entries):
+1. **Silent data loss** — `handleComplete` iterated the deduplicated `Map`, so only one of the two exercises' logged sets was ever written to `exercise_logs`.
+2. **Shared live state** — both `ExerciseCard`s read/wrote the same state object, so editing/skipping one edited the other.
+3. **React duplicate `key`** — two children rendered with the same `key={ex.name}`, triggering reconciliation warnings/bugs.
+
+**Fix (minimum, contained to `WorkoutSession.tsx`).** Identify exercise state **by position (array index)**, not by name:
+- `buildInitialStates` now returns `ExerciseState[]` (one per exercise position) and is **exported** for unit testing.
+- `useState<ExerciseState[]>`, and all five mutation handlers take an `exIdx` and update `prev.map((s,i)=> i===exIdx ? … : s)`.
+- `handleComplete` builds positional `[name, state]` pairs (name resolved as `session.exercises[idx]?.name ?? 'Exercise'`) for the summary/`detectNewPRs`, and saves per-index so each exercise's sets persist independently even when names collide.
+- Derived counts and the render map use `exerciseStates[idx]` and `key={idx}`.
+`lastPerformance`/`allTimePR` remain name-keyed (correct — duplicates simply seed from the same last-performance). The engine never emits intra-session duplicates and `SessionEditor` forbids adding one, so no legitimate plan changes behavior; a corrupt/AI session now logs every exercise instead of dropping one.
+
+### Tests added
+`tests/unit/workoutSessionExerciseIdentity.test.tsx` (3 tests) — asserts `buildInitialStates` yields one **independent** state per exercise position for (a) two name-less entries both coerced to `'Exercise'`, (b) a genuinely duplicated named lift, and (c) per-position set-count clamping (999999→20, −3→1). Fails on the pre-fix code (name-keyed `Map`, not exported).
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (697 tests, +3 new; 123 files)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-18 #2 ([FIX] — area (c) check-in + Progress + adaptive nutrition: the Check-In open form's Bodyweight field prefilled via a `useState` initializer that captured the store's `latestCheckin` AT MOUNT, so when the app is reloaded directly on `/checkin` with an empty store the field shows the profile/onboarding weight while the "Pre-filled from Week N" caption — rendered reactively once `latestCheckin` loads — claims the last check-in: a value shown that doesn't match what's stored)
 
 ### STEP 0 — Requested changes

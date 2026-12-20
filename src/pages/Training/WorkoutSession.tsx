@@ -201,9 +201,19 @@ interface WorkoutSessionProps {
 
 type Phase = 'active' | 'summary'
 
-function buildInitialStates(session: TrainingSession, lastPerf?: Map<string, LastPerf>): Map<string, ExerciseState> {
-  const map = new Map<string, ExerciseState>()
-  for (const ex of session.exercises) {
+// Build one ExerciseState per exercise, indexed BY POSITION (array index), not by
+// exercise name. The session's exercises can legitimately share a name: the read
+// seam `normalizeExercises` assigns the fallback name 'Exercise' to every entry
+// with a missing / blank / non-string name, and the AI refine paths persist model
+// sessions verbatim (validating only the array length, never per-entry uniqueness),
+// so a hand-edited/corrupt cell or an AI that emits the same lift twice yields ≥2
+// exercises with an identical name. A name-keyed Map collapsed those into ONE entry
+// — the duplicate's logged sets were silently dropped on save, both cards shared a
+// single state object, and React saw a duplicate key. Positional state keeps every
+// exercise independent regardless of name. (lastPerf is still looked up by name,
+// which is correct: duplicates simply seed from the same last-performance.)
+export function buildInitialStates(session: TrainingSession, lastPerf?: Map<string, LastPerf>): ExerciseState[] {
+  return session.exercises.map((ex) => {
     // Clamp: a hand-typed/stored `sets` of 999999 would build ~1M rows (OOM) and a
     // negative would build zero rows (an uncompletable dead exercise). See clampSetCount.
     const count = clampSetCount(ex.sets)
@@ -216,9 +226,8 @@ function buildInitialStates(session: TrainingSession, lastPerf?: Map<string, Las
       done: false,
       skipped: false,
     }))
-    map.set(ex.name, { sets, allSkipped: false })
-  }
-  return map
+    return { sets, allSkipped: false }
+  })
 }
 
 export default function WorkoutSession({ session, workoutLog, onComplete, onClose }: WorkoutSessionProps) {
@@ -273,7 +282,7 @@ export default function WorkoutSession({ session, workoutLog, onComplete, onClos
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [phase, setPhase] = useState<Phase>('active')
-  const [exerciseStates, setExerciseStates] = useState<Map<string, ExerciseState>>(
+  const [exerciseStates, setExerciseStates] = useState<ExerciseState[]>(
     () => buildInitialStates(session, lastPerformance)
   )
   const [summaryStats, setSummaryStats] = useState<{ sets: number; exercises: number; volume: number } | null>(null)
@@ -305,48 +314,41 @@ export default function WorkoutSession({ session, workoutLog, onComplete, onClos
   // ── state helpers — no DB writes during workout ────────────────────────────
 
   const updateSet = useCallback(
-    (exerciseName: string, setIdx: number, field: keyof Pick<SetEntry, 'reps' | 'weight' | 'rir'>, value: number) => {
+    (exIdx: number, setIdx: number, field: keyof Pick<SetEntry, 'reps' | 'weight' | 'rir'>, value: number) => {
       setExerciseStates((prev) => {
-        const next = new Map(prev)
-        const exState = next.get(exerciseName)
+        const exState = prev[exIdx]
         if (!exState) return prev
         const updatedSets = exState.sets.map((s, i) => (i === setIdx ? { ...s, [field]: value } : s))
-        next.set(exerciseName, { ...exState, sets: updatedSets })
-        return next
+        return prev.map((s, i) => (i === exIdx ? { ...exState, sets: updatedSets } : s))
       })
     },
     []
   )
 
-  const markSetDone = useCallback((exerciseName: string, setIdx: number) => {
+  const markSetDone = useCallback((exIdx: number, setIdx: number) => {
     setExerciseStates((prev) => {
-      const next = new Map(prev)
-      const exState = next.get(exerciseName)
+      const exState = prev[exIdx]
       if (!exState) return prev
       const set = exState.sets[setIdx]
       if (!set || set.done) return prev
       const updatedSets = exState.sets.map((s, i) => (i === setIdx ? { ...s, done: true } : s))
-      next.set(exerciseName, { ...exState, sets: updatedSets })
-      return next
+      return prev.map((s, i) => (i === exIdx ? { ...exState, sets: updatedSets } : s))
     })
   }, [])
 
-  const skipExercise = useCallback((exerciseName: string) => {
+  const skipExercise = useCallback((exIdx: number) => {
     setExerciseStates((prev) => {
-      const next = new Map(prev)
-      const state = next.get(exerciseName)
+      const state = prev[exIdx]
       if (!state) return prev
-      next.set(exerciseName, { ...state, allSkipped: true })
-      return next
+      return prev.map((s, i) => (i === exIdx ? { ...state, allSkipped: true } : s))
     })
   }, [])
 
-  const addSet = useCallback((exerciseName: string) => {
+  const addSet = useCallback((exIdx: number) => {
     setExerciseStates((prev) => {
-      const next = new Map(prev)
-      const exState = next.get(exerciseName)
+      const exState = prev[exIdx]
       if (!exState) return prev
-      const exercise = session.exercises.find((e) => e.name === exerciseName)
+      const exercise = session.exercises[exIdx]
       const lastSet = exState.sets[exState.sets.length - 1]
       const newSet: SetEntry = {
         reps: lastSet?.reps ?? parseRepMidpoint(exercise?.reps ?? '10'),
@@ -355,26 +357,28 @@ export default function WorkoutSession({ session, workoutLog, onComplete, onClos
         done: false,
         skipped: false,
       }
-      next.set(exerciseName, { ...exState, sets: [...exState.sets, newSet] })
-      return next
+      return prev.map((s, i) => (i === exIdx ? { ...exState, sets: [...exState.sets, newSet] } : s))
     })
   }, [session.exercises])
 
-  const removeSet = useCallback((exerciseName: string, setIdx: number) => {
+  const removeSet = useCallback((exIdx: number, setIdx: number) => {
     setExerciseStates((prev) => {
-      const next = new Map(prev)
-      const exState = next.get(exerciseName)
+      const exState = prev[exIdx]
       if (!exState || exState.sets.length <= 1) return prev
       const updatedSets = exState.sets.filter((_, i) => i !== setIdx)
-      next.set(exerciseName, { ...exState, sets: updatedSets })
-      return next
+      return prev.map((s, i) => (i === exIdx ? { ...exState, sets: updatedSets } : s))
     })
   }, [])
 
   // ── complete: batch-save all sets then mark workout done ──────────────────
 
   const handleComplete = useCallback(async () => {
-    const currentStates = Array.from(exerciseStates.entries())
+    // Positional [name, state] pairs. State is indexed by position (not name), so
+    // two exercises sharing a name stay distinct here — both are saved below rather
+    // than one overwriting the other (see buildInitialStates).
+    const currentStates: Array<[string, ExerciseState]> = exerciseStates.map(
+      (s, idx) => [session.exercises[idx]?.name ?? 'Exercise', s]
+    )
 
     // Snapshot summary stats before async work
     const doneSets = currentStates.reduce((acc, [, s]) => acc + s.sets.filter((x) => x.done).length, 0)
@@ -393,10 +397,12 @@ export default function WorkoutSession({ session, workoutLog, onComplete, onClos
 
     setSaving(true)
 
-    // Build the full set list to persist
+    // Build the full set list to persist — iterate by position so each exercise's
+    // sets are saved independently even when names collide.
     const setsToSave: Record<string, unknown>[] = []
-    for (const [exerciseName, exState] of currentStates) {
-      const exercise = session.exercises.find((e) => e.name === exerciseName)
+    exerciseStates.forEach((exState, idx) => {
+      const exercise = session.exercises[idx]
+      const exerciseName = exercise?.name ?? 'Exercise'
       if (exState.allSkipped) {
         exState.sets.forEach((_, i) => {
           setsToSave.push({
@@ -431,7 +437,7 @@ export default function WorkoutSession({ session, workoutLog, onComplete, onClos
           }
         })
       }
-    }
+    })
 
     try {
       await window.api.saveSetsBatch(workoutLog.id, setsToSave)
@@ -456,23 +462,23 @@ export default function WorkoutSession({ session, workoutLog, onComplete, onClos
 
   // ── derived ────────────────────────────────────────────────────────────────
 
-  const doneCount = session.exercises.filter((ex) => {
-    const state = exerciseStates.get(ex.name)
+  const doneCount = session.exercises.filter((_ex, idx) => {
+    const state = exerciseStates[idx]
     if (!state) return false
     return state.allSkipped || state.sets.some((s) => s.done)
   }).length
 
-  const canComplete = session.exercises.some((ex) => {
-    const state = exerciseStates.get(ex.name)
+  const canComplete = session.exercises.some((_ex, idx) => {
+    const state = exerciseStates[idx]
     return state ? state.sets.some((s) => s.done) : false
   })
 
-  const completedCount = session.exercises.filter((ex) => {
-    const state = exerciseStates.get(ex.name)
+  const completedCount = session.exercises.filter((_ex, idx) => {
+    const state = exerciseStates[idx]
     return state ? state.sets.some((s) => s.done) : false
   }).length
 
-  const totalSetsLogged = Array.from(exerciseStates.values()).reduce(
+  const totalSetsLogged = exerciseStates.reduce(
     (acc, state) => acc + state.sets.filter((s) => s.done).length,
     0
   )
@@ -493,19 +499,19 @@ export default function WorkoutSession({ session, workoutLog, onComplete, onClos
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {session.exercises.map((ex) => (
+        {session.exercises.map((ex, idx) => (
           <ExerciseCard
-            key={ex.name}
+            key={idx}
             exercise={ex}
-            state={exerciseStates.get(ex.name)!}
+            state={exerciseStates[idx]}
             isImperial={isImperial}
             lastPerf={lastPerformance.get(ex.name)}
             pr={allTimePR.get(ex.name)}
-            onSetUpdate={(setIdx, field, value) => updateSet(ex.name, setIdx, field, value)}
-            onSetDone={(setIdx) => { markSetDone(ex.name, setIdx); startRest() }}
-            onRemoveSet={(setIdx) => removeSet(ex.name, setIdx)}
-            onSkipExercise={() => skipExercise(ex.name)}
-            onAddSet={() => addSet(ex.name)}
+            onSetUpdate={(setIdx, field, value) => updateSet(idx, setIdx, field, value)}
+            onSetDone={(setIdx) => { markSetDone(idx, setIdx); startRest() }}
+            onRemoveSet={(setIdx) => removeSet(idx, setIdx)}
+            onSkipExercise={() => skipExercise(idx)}
+            onAddSet={() => addSet(idx)}
           />
         ))}
       </div>
