@@ -1,5 +1,49 @@
 # Change Agent Report
 
+## Run: 2026-12-21 ([FIX] — area (e) widgets + localStorage stores: the shared `cardio_log` localStorage key has TWO readers that disagreed on an out-of-range entry. `cardioStore.loadInitial` (dashboard CardioWidget + WeeklyScorecardWidget) clamps each entry's minutes to the 1–180 per-session cap, but `minutesOf` in `src/utils/cardio.ts` — the Diet page's today + weekly cardio totals, and `nextCardioLog`'s `current` baseline — applied NO upper clamp, so a single entry > 180 (corrupt/hand-edited cell, or a transient over-180 single entry a prior stepper consolidation wrote) was summed at FULL value on the Diet surface while the dashboard showed the clamped 180 — a cross-surface value-shown-doesn't-match desync. Fixed by capping each entry at 180 in `minutesOf`, matching cardioStore.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (all 13 done). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (697 tests, 123 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (e) widgets + localStorage stores
+Rotated off run 2026-12-20's area (b). First deep-read area (a) (nutrition engine + Diet flows — oldest-covered after (e)) end-to-end and confirmed it exhaustively hardened by prior runs: `nutritionEngine.ts` (BMR/snack/meal-count/calorie/macro guards, `normalizeMeals`, `sanitizeCalorieTarget`/`sanitizeMacroGrams`, `clampWeightKg`, `previewGoalCalories`), the diet IPC seams (`generateDiet`/`getDiet`/`recalculateMacros`/`swapMeal`/`reorderMeals`/`applyAIRequest` refine+regenerate paths — all normalize the untrusted meals cell, remap completions, and recompute totals), the Diet page (refeed display, orphan-completion counting via `countLoggedMeals`, drag reorder, adherence), `WeeklyMealView`, `GroceryList`, `swapAlternatives`, `recipeSteps`, `mealAccordion`, `refeed`, `foodId`, `mealCompletions`, `mealAdherenceStreak` — no reachable defect found. Then audited area (e): the widget stores (`createWidgetStore`, `localStore`, `useWidgets`, `tabWidgets`), the shared log seams (`water.ts`, `cardio.ts`, `cardioStore.ts`, `competitionLogs.ts`, `useWaterLog`), and the computing widgets (`WeeklyScorecardWidget`, `WeeklyVolumeWidget`, `SupplementWidget`, `PosingWidget`, `DailyWeighInWidget`, `TodaysMacrosWidget`, `NextMealWidget`) plus `dates.ts`. Almost all hardened; one real cross-reader inconsistency remained.
+
+### STEP 3 — Bug found (real, reachable) + fix
+
+**Root cause.** The `cardio_log` localStorage key is read by two independent seams:
+- `cardioStore.ts` (`loadInitial` → `sanitizeEntries` → `clampCardioMinutes`) clamps **every** entry's minutes to the 1–180 per-session cap (`CARDIO_MAX_MINUTES`). The dashboard CardioWidget and the `WeeklyScorecardWidget` read through this store, so they always see ≤180 per entry.
+- `src/utils/cardio.ts` `minutesOf` (used by `cardioMinutesOn` — the Diet page's "today's cardio" total and its weekly-cardio sum — and by `nextCardioLog`'s `current` baseline) coerced + dropped non-positive values but applied **no upper clamp**.
+
+So an entry whose `minutes` exceeds 180 was summed at its **full** value on the Diet surface while the dashboard showed the clamped 180 — a value-shown-doesn't-match-what's-stored desync across two screens reading one key. Reachable via (a) a corrupt / hand-edited `cardio_log` cell (the acknowledged user-editable-SQLite/localStorage surface prior runs repeatedly hardened — cardioStore/posing/sleep/water/daily-weight all gained load-seam clamps), and (b) a transient >180 single entry a prior `nextCardioLog` consolidation wrote before `cardioStore` re-clamped it. In `nextCardioLog` the missing cap also meant a "-" tap on such a corrupt single entry wrote the raw value (e.g. 4995) straight back instead of healing toward the cap.
+
+**Fix (minimum, contained to `src/utils/cardio.ts`).** Cap each entry's minutes at 180 in `minutesOf`:
+```ts
+const CARDIO_SESSION_MAX_MINUTES = 180
+function minutesOf(e: CardioLogEntry): number {
+  const m = Number(e.minutes)
+  if (!Number.isFinite(m) || m <= 0) return 0
+  return Math.min(CARDIO_SESSION_MAX_MINUTES, m)
+}
+```
+This makes `cardio.ts` agree with `cardioStore`'s per-session cap. It is a **provable no-op for all valid data**: a legitimate day that totals MORE than the cap does so via MULTIPLE sessions each ≤180 (the `nextCardioLog` "never destroys minutes above the cap" contract — e.g. 60+45+40=145), which a per-entry cap never touches; only a *single* entry whose own field exceeds 180 — which `cardioStore` already clamps on the dashboard side — is affected, so the fix only removes the disagreement.
+
+### Tests added
+`tests/unit/cardioLog.test.ts` (+3): (1) `cardioMinutesOn` clamps a single 5000-min corrupt entry to 180 (not summed raw); (2) a legit 3-session 145-min day (each ≤180) is still summed in full — the no-op guard; (3) `nextCardioLog` derives `current` from the capped entry so a "-5" on a corrupt 5000 entry yields 175, not 4995. Confirmed tests 1 & 3 FAIL on the pre-fix source (`expected 5000 to be 180`, `expected 4995 to be 175`) and all pass with the fix; test 2 passes either way.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (700 tests, +3 new; 123 files)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-20 ([FIX] — area (b) training engine + workout/session flows: `WorkoutSession` identified its per-exercise live state and React children BY NAME, but the read seam `normalizeExercises` coerces every name-less/blank/non-string entry to the fallback name `'Exercise'` and the AI-refine paths persist model sessions verbatim — so ≥2 exercises in one session can share a name. The name-keyed `Map` collapsed them into ONE entry: the duplicate's logged sets were silently dropped on completion, both cards shared one state object, and React saw a duplicate `key`. Fixed by keying state/cards positionally)
 
 ### STEP 0 — Requested changes

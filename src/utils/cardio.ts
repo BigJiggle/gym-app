@@ -28,9 +28,27 @@ function entriesOf(log: unknown): CardioLogEntry[] {
     : []
 }
 
+// Upper bound for a single stored cardio entry's minutes — the per-session cap
+// cardioStore enforces on BOTH its write seam (addEntry/updateEntry) and its load
+// seam (loadInitial → clampCardioMinutes). cardio.ts is the OTHER reader of the
+// shared `cardio_log` key (the Diet page's today + weekly cardio totals, and the
+// `current` baseline inside nextCardioLog), and it historically applied no upper
+// clamp here — so a single entry whose minutes exceed this cap (a corrupt /
+// hand-edited cell, or a transient >180 single-entry that a prior nextCardioLog
+// consolidation wrote before cardioStore re-clamped it) was summed at FULL value
+// on the Diet surface while the dashboard CardioWidget / WeeklyScorecardWidget
+// (reading through cardioStore) showed the clamped 180 — a cross-surface desync on
+// the same key. Capping each entry here makes the two readers agree. It is a
+// no-op for every in-range session (<= 180): a legitimate day that totals MORE
+// than the cap does so via MULTIPLE sessions each <= 180 (see nextCardioLog's
+// "never destroys minutes above the cap" contract), which this per-entry cap never
+// touches. Mirrors cardioStore's CARDIO_MAX_MINUTES.
+const CARDIO_SESSION_MAX_MINUTES = 180
+
 function minutesOf(e: CardioLogEntry): number {
   const m = Number(e.minutes)
-  return Number.isFinite(m) && m > 0 ? m : 0
+  if (!Number.isFinite(m) || m <= 0) return 0
+  return Math.min(CARDIO_SESSION_MAX_MINUTES, m)
 }
 
 // Total cardio minutes logged on `date`, summed across every session that day.

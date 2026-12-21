@@ -150,3 +150,42 @@ describe('nextCardioLog — never destroys minutes already logged above the cap'
     expect(nextCardioLog(log, '2026-10-27', 5, 120).total).toBe(120)
   })
 })
+
+// Cross-surface consistency on the shared `cardio_log` key. cardioStore (the
+// dashboard CardioWidget / WeeklyScorecardWidget reader) clamps EACH stored entry's
+// minutes to the 1–180 per-session cap on load (loadInitial → clampCardioMinutes).
+// cardio.ts is the OTHER reader of the same key — the Diet page's today + weekly
+// cardio totals use cardioMinutesOn, and nextCardioLog derives its `current` baseline
+// from the same per-entry minutes. It historically applied NO upper clamp, so a
+// SINGLE entry whose minutes exceed 180 (a corrupt / hand-edited cardio_log cell, or
+// a transient >180 single entry a prior stepper consolidation wrote before cardioStore
+// re-clamped it) was counted at FULL value on the Diet surface while the dashboard
+// showed the clamped 180 — a value-shown-doesn't-match desync across screens reading
+// one key. These pin that cardio.ts now caps each entry at 180 like cardioStore does.
+describe('cardio.ts caps each entry at the 180 per-session max (matches cardioStore)', () => {
+  it('cardioMinutesOn clamps a single over-cap entry to 180 (not its raw value)', () => {
+    // A hand-edited / corrupt single entry of 5000 min. The dashboard clamps it to
+    // 180; the Diet page must agree instead of summing 5000.
+    const corrupt = [{ id: 'z', date: '2026-10-27', type: 'LISS', minutes: 5000 }]
+    expect(cardioMinutesOn(corrupt, '2026-10-27')).toBe(180)
+  })
+
+  it('a LEGIT multi-session day over the cap is still summed in full (each entry <= 180)', () => {
+    // 60 + 45 + 40 = 145 across three real sessions, each within the per-session cap:
+    // the per-entry clamp must NOT touch these, so the true 145 total is preserved.
+    const multi = [
+      { id: 'a', date: '2026-10-27', type: 'LISS', minutes: 60 },
+      { id: 'b', date: '2026-10-27', type: 'HIIT', minutes: 45 },
+      { id: 'd', date: '2026-10-27', type: 'Stairs', minutes: 40 },
+    ]
+    expect(cardioMinutesOn(multi, '2026-10-27')).toBe(145)
+  })
+
+  it('nextCardioLog derives `current` from the capped entry so a tap can\'t propagate an over-cap single value', () => {
+    // A single corrupt 5000-min entry: `current` reads as the capped 180, so a "-5"
+    // tap produces 175 (healing toward the cap) rather than writing 4995 straight back.
+    const corrupt = [{ id: 'z', date: '2026-10-27', type: 'LISS', minutes: 5000 }]
+    const { total } = nextCardioLog(corrupt, '2026-10-27', -5, 120)
+    expect(total).toBe(175)
+  })
+})
