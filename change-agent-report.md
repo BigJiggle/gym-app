@@ -1,5 +1,71 @@
 # Change Agent Report
 
+## Run: 2026-12-21 #2 (NO BUG FOUND — area (f) shows/competition + date/week logic deep-audited end-to-end; every reachable SCOPE error path already guarded)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (the two `- [ ]`
+matches are in the format-documentation header, not the queue — all 13 real items
+remain checked off). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (700 tests, 123 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall
+binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (f) shows/competition + date/week logic
+Rotated off run 2026-12-21 (#1)'s area (e). Deep-read the full shows/date/week
+surface end-to-end and traced every SCOPE error path (empty/first-run, past/future
+show dates, kg/lb, timezone & week-rollover, duplicate same-day, corrupt localStorage,
+off-by-one weeks, DB↔UI desync, NaN/∞/unguarded division):
+
+- **Date/week utils** — `dates.ts` (`localDateStr`, `parseLocalDate`, `addDays`,
+  `weekStartMonday`/`Str` DST-safe calendar math, `getShowCountdown` with its
+  `isPast` vs clamped `totalDays` contract), `weeksTracked` (min/max span, non-finite
+  skip, <2 guard), `weeklyRate` (MIN_SPAN_WEEKS floor, non-finite skip, null fallback),
+  `targetWeight` (NaN/"0"/non-numeric → null), `carbLoad` (≤0/non-finite → null).
+- **Show IPC + lifecycle** — `showHandlers.ts` (`syncPrimaryToNearest`,
+  `persistProfileShowDate`/`Division` with `/^\d{4}-\d{2}-\d{2}$/` guard, `shows:add`
+  /`update`/`delete`/`cancelShow`/`setPrimary` before/after primary-date churn gating,
+  past-show-as-primary rejection, diet regen only on primary-context change),
+  `showDates.ts` (`weeksUntilShow` local-midnight floor, `localToday` local-vs-UTC),
+  `plan:startupRefresh` auto-transition (local-date primary sync, phase/context
+  regen, user-modified plan preservation).
+- **Competition widgets** — `PeakWeekWidget` (totalDays+1 protocol mapping, isPast
+  self-hide), `PrepPaceWidget` (fractional projection vs canonical floor label,
+  target NaN guard, pct-per-week div-by-current-weight>0 guard), `PrepGuidanceWidget`,
+  `ConditionWidget`, `WeeklyScorecardWidget` (Mon→today week build, mapped
+  `countLoggedMeals`, div-guards), `DailyWeighInWidget` (`parseDailyWeightLog`
+  load-seam sanitizer), `competitionLogs.ts` (posing/sleep/condition/supplement
+  clamp+drop load sanitizers), `competitionPrep.ts` (`buildPrepTimeline` cap+current-week
+  surfacing, unique `weeksOut` keys), `Education`/`Progress` show-day projection.
+- **Check-in date/week overlap** — `checkinHandlers.ts` submit/submitMissed/update:
+  one-weigh-in-per-day guard, chronological `week_number` assignment + make-room shift
+  + full renumber-on-date-edit (`ORDER BY check_in_date, id`), date-scoped `previous`
+  /trend window, calories_target coercion. `checkinSchedule.ts` (`getNextCheckinDate`
+  weekly/biweekly anchor-align, `computeMissedSlots`/`countMissedBetween` interval≤0
+  /non-finite guard preventing the infinite-loop freeze, realign < interval keeps
+  generated slots before the next real check-in). Verified the CheckIn page's regular
+  submit always sends `check_in_date: localDateStr()` (no backdating without renumber).
+- **Settings/onboarding seams touching show/date** — `userSanitize.ts`
+  (`sanitizeUserCreate` orphan-division drop; update clamps), Settings show form
+  (`type="date"` + required guard), check-in schedule selects (day 0–6, interval presets).
+
+### STEP 3 — No bug found
+No real, reachable, in-scope defect found in area (f). Every boundary/corruption/
+timezone/week-rollover/desync path traced is already guarded by prior runs. Per the
+mission, did not invent a problem or "fix" correct code. (Area (f) was likewise found
+clean on 2026-12-15 and 2026-12-17 #2; this run re-confirms it against the current,
+larger test/widget surface.)
+
+### STEP 4/5 — Verification (unchanged / all PASS)
+tsc / tests (700) / build all green. Working tree clean; nothing to commit beyond
+this report entry.
+
+---
+
 ## Run: 2026-12-21 ([FIX] — area (e) widgets + localStorage stores: the shared `cardio_log` localStorage key has TWO readers that disagreed on an out-of-range entry. `cardioStore.loadInitial` (dashboard CardioWidget + WeeklyScorecardWidget) clamps each entry's minutes to the 1–180 per-session cap, but `minutesOf` in `src/utils/cardio.ts` — the Diet page's today + weekly cardio totals, and `nextCardioLog`'s `current` baseline — applied NO upper clamp, so a single entry > 180 (corrupt/hand-edited cell, or a transient over-180 single entry a prior stepper consolidation wrote) was summed at FULL value on the Diet surface while the dashboard showed the clamped 180 — a cross-surface value-shown-doesn't-match desync. Fixed by capping each entry at 180 in `minutesOf`, matching cardioStore.)
 
 ### STEP 0 — Requested changes
