@@ -1,5 +1,67 @@
 # Change Agent Report
 
+## Run: 2026-12-22 #2 ([FIX] — area (b) training engine + workout/session flows: the Training ▸ History ▸ Stats "Lift Progression" dropdown listed exercises it could not actually chart. `trackableExercises` (the dropdown source) counted distinct completed LOGS carrying the exercise, but `computeExerciseProgression` (the chart) groups its points BY DATE — so two completed sessions of the same exercise on the SAME calendar day (reachable via the Training tab's "↺ Redo", which starts a second workout that day) counted as 2 and listed the exercise, yet collapsed to a SINGLE progression point, so selecting it showed "Log at least 2 sessions with weight to see progression" — a dead dropdown entry. Fixed by counting distinct qualifying DATES so eligibility matches exactly what the chart can draw.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (the only two `- [ ]`
+matches are in the format-documentation header, not the queue — all 13 real items
+remain checked off). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (700 tests, 123 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall
+binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (b) training engine + workout/session flows
+Rotated off run 2026-12-22 #1's area (d)/(c) (and 2026-12-21's (f)/(e)). Deep-read the
+full training surface end-to-end: `trainingEngine.ts` (split builders + all numeric
+clamps — freq/exPerSession/userDefault/userMax/weeksTotal), `workoutHandlers.ts`
+(sanitizeReps/sanitizeWeightKg write-seam), every session util (`clampSetCount`,
+`parseRepMidpoint`, `detectNewPRs`, `topSetByExercise`, `computeExerciseTrend`,
+`trainingStreak`, `weeklySessionProgress`, `trainingBurn`, `prevSessionLog`), the live
+`WorkoutSession` (positional state, reorder/skip/add-set, PR detection, rest timer),
+`SessionEditor`, `WorkoutLogEditor` (auto-save/toggle/delete seams), `WorkoutStats`,
+and `Training/index.tsx` (resume, start, muscle-coverage, countdown prep-%). Almost all
+already hardened by prior runs; one real reachable UI↔UI inconsistency remained.
+
+### STEP 3 — Bug found + fix
+**`src/pages/Training/WorkoutStats.tsx` (`trackableExercises`, was lines 179–195).**
+- **Root cause:** the "Lift Progression" dropdown is populated from an exercise's number
+  of qualifying completed LOGS (`counts.set(name, +1)` once per log, gated `n >= 2`),
+  while the chart it drives, `computeExerciseProgression`, keys its points by
+  `log.date` (one point per day, the day's best e1RM). The two disagree the moment an
+  exercise is completed twice on one calendar day — reachable in normal use: the
+  Training tab's "↺ Redo Workout" starts a fresh completed log the same day, and any
+  session whose plan repeats a lift also yields two same-day logs. Two logs → dropdown
+  lists it (`n = 2`), but one date → `progressionData.length === 1 < 2` → selecting it
+  renders "Log at least 2 sessions with weight to see progression." The dropdown
+  advertised an un-chartable exercise (a UI↔UI desync between the picker and the chart).
+- **Fix (minimum change):** extracted an exported pure `computeTrackableExercises(history)`
+  that counts **distinct qualifying DATES** per exercise (same real-weight+real-reps set
+  filter the chart and every sibling strength surface use) and returns those with `>= 2`
+  dates — exactly the chart's `progressionData.length >= 2` draw condition. The dropdown
+  `useMemo` now calls it. An exercise trained on ≥ 2 distinct days is listed exactly as
+  before (both rules include it); only the same-day-only case is corrected (now excluded,
+  matching the chart). Also exported `computeExerciseProgression` so the invariant is
+  unit-testable. No behaviour change for any valid multi-day history → no regression.
+
+### STEP 3 — Test
+`tests/unit/trackableExercises.test.ts` (4 tests): same-day redo is NOT trackable (and
+the chart has only 1 point); two distinct days IS trackable (2 points); the invariant
+that every trackable exercise yields ≥ 2 chartable points across a mixed history; and
+skipped/weightless/rep-less sets are ignored when counting dates. The first/third would
+have FAILED against the old log-count logic (it listed the same-day exercise).
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (704 tests, +4 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-22 (NO BUG FOUND — area (d) onboarding + Settings + reset + data lifecycle deep-audited end-to-end, with area (c) check-in + Progress + adaptive nutrition re-traced; every reachable SCOPE error path already guarded)
 
 ### STEP 0 — Requested changes

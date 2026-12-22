@@ -63,7 +63,7 @@ interface ProgressionPoint {
   e1rm: number    // estimated 1RM
 }
 
-function computeExerciseProgression(history: WorkoutLog[], exerciseName: string): ProgressionPoint[] {
+export function computeExerciseProgression(history: WorkoutLog[], exerciseName: string): ProgressionPoint[] {
   const byDate = new Map<string, { weight: number; reps: number; e1rm: number }>()
   for (const log of history) {
     if (log.status !== 'completed') continue
@@ -84,6 +84,41 @@ function computeExerciseProgression(history: WorkoutLog[], exerciseName: string)
       label: date.slice(5),   // MM-DD
       ...v,
     }))
+}
+
+// Exercises eligible for the "Lift Progression" dropdown: those the chart can
+// actually draw a line for (≥ 2 points).
+//
+// computeExerciseProgression groups its points BY DATE (one point per day, the
+// day's best e1RM), so the dropdown's eligibility must count DISTINCT DATES, not
+// logs. The prior inline version counted distinct LOGS (one per completed workout
+// carrying the exercise), so two completed sessions of the same exercise on the
+// SAME calendar day — reachable via the Training tab's "↺ Redo" (a second workout
+// that day) — counted as 2 and listed the exercise, yet collapsed to a SINGLE
+// progression point, so selecting it showed "Log at least 2 sessions with weight
+// to see progression." A dropdown that advertises an un-chartable exercise. Counting
+// distinct qualifying dates ties eligibility to exactly what the chart can render.
+//
+// A set qualifies with a real weight AND real rep count (the falsy `!reps_actual`
+// check, matching every sibling strength surface — computePRs, exercisePRs,
+// computeExerciseProgression's own filter). An exercise trained on ≥ 2 distinct
+// days is unchanged from before (both rules include it); only the same-day-only
+// case is corrected.
+export function computeTrackableExercises(history: WorkoutLog[]): string[] {
+  const datesByExercise = new Map<string, Set<string>>()
+  for (const log of history) {
+    if (log.status !== 'completed') continue
+    for (const s of log.sets ?? []) {
+      if (s.skipped || !s.weight_kg || s.weight_kg <= 0 || !s.reps_actual) continue
+      let dates = datesByExercise.get(s.exercise_name)
+      if (!dates) { dates = new Set<string>(); datesByExercise.set(s.exercise_name, dates) }
+      dates.add(log.date)
+    }
+  }
+  return Array.from(datesByExercise.entries())
+    .filter(([, dates]) => dates.size >= 2)
+    .map(([name]) => name)
+    .sort()
 }
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -175,24 +210,10 @@ export default function WorkoutStats({ history, sessionsPerWeek, units = 'metric
   const [viewMonth, setViewMonth] = useState(now.getMonth())
   const [selectedExercise, setSelectedExercise] = useState<string>('')
 
-  // Exercises with at least 2 data points (enough to draw a progression line)
-  const trackableExercises = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const log of history) {
-      if (log.status !== 'completed') continue
-      const seen = new Set<string>()
-      for (const s of log.sets ?? []) {
-        if (!s.skipped && s.weight_kg && s.weight_kg > 0 && s.reps_actual && !seen.has(s.exercise_name)) {
-          seen.add(s.exercise_name)
-          counts.set(s.exercise_name, (counts.get(s.exercise_name) ?? 0) + 1)
-        }
-      }
-    }
-    return Array.from(counts.entries())
-      .filter(([, n]) => n >= 2)
-      .map(([name]) => name)
-      .sort()
-  }, [history])
+  // Exercises with at least 2 progression points (distinct dates) — enough to
+  // draw a line. Counts distinct DATES, not logs, so it matches exactly what
+  // computeExerciseProgression can chart. See computeTrackableExercises.
+  const trackableExercises = useMemo(() => computeTrackableExercises(history), [history])
 
   const progressionData = useMemo(() => {
     if (!selectedExercise) return []
