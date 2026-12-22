@@ -1,5 +1,96 @@
 # Change Agent Report
 
+## Run: 2026-12-22 (NO BUG FOUND — area (d) onboarding + Settings + reset + data lifecycle deep-audited end-to-end, with area (c) check-in + Progress + adaptive nutrition re-traced; every reachable SCOPE error path already guarded)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (the only two `- [ ]`
+matches are in the format-documentation header, not the queue — all 13 real items
+remain checked off). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (700 tests, 123 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall
+binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (d) onboarding + Settings + reset + data lifecycle (with (c) re-trace)
+Rotated off run 2026-12-21 #2's area (f) and 2026-12-21's area (e). Area (d) was the
+least-recently deep-audited primary focus (last 2026-12-18). Deep-read the full
+onboarding → Settings → reset → show-lifecycle surface end-to-end and traced every
+SCOPE error path (empty/first-run, cleared/extreme/NaN numeric inputs, double-submits,
+corrupt localStorage, kg/lb & cm/in unit edges, derived-column desync, cascade delete,
+plan regeneration churn):
+
+- **User write seams** — `userHandlers.ts` (`user:create` orphan-division drop via
+  `sanitizeUserCreate`, meal/snack/body-fat clamps, `safeJsonArray` defensive parse on
+  every TEXT-array cell so a corrupt cell can't brick `user:get`/startup; `user:update`
+  empty-SET guard; `user:resetAll` weigh-in snapshot), `userSanitize.ts`
+  (`clampMealCount`/`clampSnackCount`/`clampBodyFatPct`/`clampAge`/`clampHeightCm`/
+  `clampWeightKgField`/`clampTrainingFrequency`/`clampExercisesPerSession`/
+  `clampSetsPerExercise` — every Settings number input whose min/max only bind the
+  spinner; non-finite→undefined→dropped so a cleared field never NULLs a required
+  column; `show_date`/`division` dropped as derived columns).
+- **Reset + data lifecycle** — `resetData.ts` (`isPreservedKey`, `isValidWeighIn`
+  canonical-date guard, `mergeWeighIns` same-date precedence, `resetLocalData`
+  collect-then-delete), `userStore.resetAllData` (localStorage wipe + hard reload so
+  module/zustand singletons don't resurrect deleted data), `db.ts` (per-statement
+  schema apply, `runMigrations` skip-on-fail never wipes data, stale-lock recovery,
+  `namedParams` undefined→null), `schema.ts` (CHECK constraints, 13 migrations incl.
+  the v9 table rebuild + v11 snack/meal backfill).
+- **Settings page** — `handleSaveProfile` (body_fat '' → undefined; cleared imperial
+  height/weight → NaN → dropped), imperial↔metric input round-tripping, Edit-Profile
+  re-sync-on-open, check-in schedule selects (day 0–6, interval presets, biweekly),
+  Claude key save, UI zoom/theme/units, the "Save vs Save & Regenerate" split.
+- **Onboarding** — `useOnboarding` (7-step flow, totalSteps), `index.tsx`
+  (`validateStep` age 16–80/height 100–250/weight 30–300 before submit, key persisted
+  before plan gen, show added only when a date exists, navigate-before-generate),
+  `Step1Personal` (ft/in & lbs toggles, `cmToFeetInches` round-then-split, inch clamp
+  0–11, >0 guards), `Step2Goals` (competing toggle clears show_date/division together),
+  `Step4Nutrition` (Stepper-bounded meals 1–20 / snacks 0–20), `units.ts`.
+- **Show lifecycle (reachable from Settings, overlaps (f))** — `showHandlers.ts`
+  (`syncPrimaryToNearest` local-date, `shows:add`/`update`/`delete`/`cancelShow`/
+  `setPrimary` all gate diet regen on a real PRIMARY-context change so meal
+  customizations aren't needlessly discarded; past-show-as-primary rejection;
+  `transitionTrainingToOffSeason` user_modified preservation; `regenerateDietForGoal`
+  defensive JSON parses), `GoalPickerModal` + `plan:previewGoalCalories`/
+  `selectOffSeasonGoal` (enum guard; a dismissed picker self-heals on next launch via
+  `startupRefresh`'s `weeksOut===undefined && storedDietWeeks!=null` diet regen).
+- **(c) re-trace** — `checkinEngine.ts` (`parseAdjustments`, `clampCheckinWeightKg`,
+  Theil–Sen `weightTrendPct` with same-day div-by-zero skip + bodyweight guard,
+  `calculateAdjustments` recovery/stress/adherence branches), `checkinHandlers.ts`
+  (submit/submitMissed/update: write-seam weight clamp, one-weigh-in-per-day guard,
+  chronological week_number + renumber-on-date-edit, date-scoped previous/trend window,
+  calories_target coercion + `normalizeMeals` on the recalc, NOT-NULL date drop),
+  `progressHandlers.ts`, `Progress/index.tsx` (ordering of progressEntries vs
+  checkinHistory, projection gates via `getShowCountdown`, YMCA BF estimate clamp,
+  8-week consistency via `countLoggedMealsInClosedRange`), `CheckIn/index.tsx`
+  (prefill re-sync, auto-fill adherence via `countLoggedMealsInRange`, locked/success
+  states, edit flow), `WeightChart`/`MeasurementsChart`, `weeklyRate.ts`,
+  `checkinSchedule.ts` (interval≤0 infinite-loop guard), `DailyWeighInWidget`,
+  `RecentCheckinsWidget`, `CheckinFeedbackWidget`, `dates.ts`.
+
+### STEP 3 — No bug found
+No real, reachable, in-scope defect found in area (d) or the (c) re-trace. Every
+boundary/corruption/unit/derived-column/cascade/regeneration-churn path traced is
+already guarded by prior runs. One design asymmetry was considered and deliberately
+NOT changed: `checkin:update` recomputes a check-in's stored `adjustments` but does not
+re-apply the calorie delta to the diet plan (unlike `checkin:submit`). A "fix" would
+have to undo the prior delta and re-apply the new one — only valid when the edited row
+is the latest AND the plan still reflects its delta (it may have been regenerated by
+`startupRefresh` since), so re-applying risks double-counting / corrupting a fresh plan.
+Per the mission, did not invent a problem or "fix" correct code, and did not make a
+risky non-minimal change. (Area (d) was likewise found actionable on 2026-12-18 and
+2026-12-13; this run re-confirms the post-fix surface is clean against the current,
+larger test/widget surface.)
+
+### STEP 4/5 — Verification (unchanged / all PASS)
+tsc / tests (700) / build all green. Working tree clean; nothing to commit beyond
+this report entry.
+
+---
+
 ## Run: 2026-12-21 #2 (NO BUG FOUND — area (f) shows/competition + date/week logic deep-audited end-to-end; every reachable SCOPE error path already guarded)
 
 ### STEP 0 — Requested changes
