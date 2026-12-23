@@ -1,5 +1,80 @@
 # Change Agent Report
 
+## Run: 2026-12-23 #2 (NO BUG FOUND — area (e) widgets (dashboard + Training/Nutrition tabs) + localStorage stores deep-audited end-to-end; every reachable SCOPE error path already guarded by prior runs)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (the only two `- [ ]`
+matches are in the format-documentation header, not the queue — all 13 real items
+remain checked off). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (707 tests, 125 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall
+binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (e) widgets + localStorage stores
+Rotated off run 2026-12-23 #1's area (a) (and 12-22 #2's (b), 12-22 #1's (d)/(c),
+12-21 #2's (f)); (e) was the oldest-covered primary (last 2026-12-21). Deep-read the
+ENTIRE widget + localStorage surface end-to-end and traced every SCOPE error path
+(empty/first-run, extreme/NaN/negative inputs, double-submits, corrupt/hand-edited
+localStorage, timezone/DST & week-rollover, cross-surface DB↔UI desync):
+
+- **Store factories / seams** — `localStore.ts` (`createLocalStore`: top-level
+  shape guard + optional per-entry `sanitize`, stable cached snapshot, test
+  `reset`), `createWidgetStore.ts` (unknown-id drop + de-dupe + bounds-checked
+  `reorder`), `useWidgets.ts` (dashboard store + one-time v2 migration + de-dupe),
+  `useWaterLog.ts` (load/write clamps via `clampWaterMl`/`clampWaterTargetMl`,
+  midnight-rollover via `todayStr` dep).
+- **Log stores** — `competitionLogs.ts` (posing/sleep/condition/supplement load-seam
+  sanitizers: `clampPosingMinutes` [1,120], `clampSleepHours` (0,24], `validCondition`/
+  `validSupplementDay` drop malformed entries), `cardioStore.ts` + `cardio.ts`
+  (`clampCardioMinutes` [1,180] on write+load, `sanitizeEntries` migrate+repair,
+  `nextCardioLog` max(maxMin,current) non-destructive stepper), `water.ts`
+  (`WATER_MAX_ML`/`WATER_TARGET_MIN_ML` shared caps, `nextWaterMl` lossless round-trip),
+  `mealCompletions.ts` (orphan-skipping `countLoggedMeals*`), `posingStreak.ts`
+  (in-progress-today-never-breaks streak), `dates.ts` (DST-safe `weekStartMonday`/
+  `addDays`/`getShowCountdown` with `isPast`).
+- **Every dashboard widget** — QuickStats, TodaysMacros, NextMeal, DailyWeighIn
+  (`parseDailyWeightLog` 30–300 kg entry guard), PrepPace (target parse + canonical
+  `getShowCountdown().weeks`), WeeklyScorecard, TodaysSession (falsy weight/reps PR
+  guard), CheckinFeedback, PrepGuidance, TodaysMeals, RecentCheckins, TrainingVolume,
+  MuscleCoverage, PeakWeek (self-hide on `isPast`/>6 days, `daysOut = totalDays+1`),
+  Water, Cardio, SessionsWeek, WeeklyVolume, Posing, Supplement, Sleep, Condition —
+  all division denominators guarded (`> 0` / `.length >= 2`), all `meals[idx]?.`
+  optional-chained, all `last7` built with calendar-safe `setDate`.
+- **Zones / catalog / tabs** — `WidgetZone`/`TabWidgetZone` (real-stored-index reorder
+  that stays correct past hidden/null slots, long-press cleanup on unmount),
+  `TabWidgetControls`, `AddWidgets` catalog (competition-only gating), `registry.tsx`,
+  `tabWidgets.ts`, and the Training/Nutrition `nodes` wiring in `pages/Training/index.tsx`
+  & `pages/Diet/index.tsx` (water/cardio/refeed reads clamp consistently with the
+  shared utils; inline Training countdown is DST-safe and matches `getShowCountdown`).
+
+### STEP 3 — No bug found
+Every reachable user-induced and backend error path in this area is already hardened
+by prior runs. Two candidates were examined and dismissed as NOT defects:
+- **`useWaterLog` uses local `useState` (not the shared reactive store)** — unlike
+  cardio/posing/sleep. Not a reachable desync: `WaterWidget` is rendered at most once
+  per screen (dashboard WidgetZone renders each enabled widget once; the Diet page's
+  water tracker is a separate glass-based implementation on a different route), and a
+  route change remounts the hook, re-reading the clamped shared key. No same-screen
+  duplicate exists, so there is no stale-value window.
+- **Two posing logs** (`posing_practice_log` string-dates + streak on Education vs
+  `posing_log` detailed entries on the dashboard widget/scorecard) — these are two
+  SEPARATE features with separate keys, each internally consistent (the scorecard and
+  widget both read `posing_log`; the Education streak reads `posing_practice_log`).
+  They do not claim to mirror each other; unifying them is a FEATURE change, explicitly
+  out of scope. Not a DB↔UI desync.
+
+No code changed this run (no fabricated fix, no speculative refactor). Report only.
+
+### STEP 4 — Verification (unchanged / all PASS)
+tsc / tests (707) / build all green. Working tree clean apart from this report entry.
+
+---
+
 ## Run: 2026-12-23 ([FIX] — area (a) nutrition engine + Diet flows: the Diet ▸ Meal Plan "Water Intake" tracker's glass-dot row set the WRONG glass count on a filled dot. Each dot i carries the tooltip "Set to {i+1} glasses", and the empty-dot branch honored it (`i + 1 - waterGlasses` → count = i+1), but the FILLED-dot branch used `-(waterGlasses - i)` → count = i, one glass FEWER than the label. Reachable on a normal correction: at 7 glasses, clicking the 5th dot ("Set to 5 glasses") stored 4 glasses — writing the shared `water_ml_<date>` localStorage key 250 ml low and desyncing it from the Dashboard WaterWidget that reads the same key (a value-shown-doesn't-match-what's-stored defect from a direct user action). Fixed by using the single delta `i + 1 - waterGlasses` for every dot so a click stores exactly the labeled count; the −/+ buttons still handle decrement to 0.)
 
 ### STEP 0 — Requested changes
