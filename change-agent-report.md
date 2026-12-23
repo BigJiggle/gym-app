@@ -1,5 +1,71 @@
 # Change Agent Report
 
+## Run: 2026-12-23 ([FIX] — area (a) nutrition engine + Diet flows: the Diet ▸ Meal Plan "Water Intake" tracker's glass-dot row set the WRONG glass count on a filled dot. Each dot i carries the tooltip "Set to {i+1} glasses", and the empty-dot branch honored it (`i + 1 - waterGlasses` → count = i+1), but the FILLED-dot branch used `-(waterGlasses - i)` → count = i, one glass FEWER than the label. Reachable on a normal correction: at 7 glasses, clicking the 5th dot ("Set to 5 glasses") stored 4 glasses — writing the shared `water_ml_<date>` localStorage key 250 ml low and desyncing it from the Dashboard WaterWidget that reads the same key (a value-shown-doesn't-match-what's-stored defect from a direct user action). Fixed by using the single delta `i + 1 - waterGlasses` for every dot so a click stores exactly the labeled count; the −/+ buttons still handle decrement to 0.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (the only two `- [ ]`
+matches are in the format-documentation header, not the queue — all 13 real items
+remain checked off). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (704 tests, 124 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall
+binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (a) nutrition engine + Diet flows
+Rotated off run 2026-12-22 #2's area (b) (and #1's (d)/(c), 12-21's (f)/(e)); (a) was the
+oldest-covered primary (last 12-17). Deep-read the full nutrition surface end-to-end:
+`nutritionEngine.ts` (calcBMR/clampWeightKg/clampMealCount/sanitizeCalorieTarget/
+sanitizeMacroGrams/normalizeMeals NaN+shape guards, buildMeals snack/main split and
+macro-ratio math, getMealTemplates main/snack selection incl. 1–2 and 7+ counts,
+getFood preference/substitute/exclusion logic, culture foods, cook-time + prep-style
+passes, previewGoalCalories↔generateNutritionPlan parity); every diet IPC handler in
+`planHandlers.ts` (generate/get/recalculateMacros/refineDiet/applyAIRequest regen+refine/
+swapMeal/reorderMeals permutation remap/selectOffSeasonGoal/previewGoalCalories) plus
+`checkinHandlers.ts` calorie-delta scaling and `checkinEngine.ts` adaptive math;
+`regenerateDietForGoal`; the whole Diet page (`pages/Diet/index.tsx` — refeed overlay,
+water/cardio trackers, reorder drag, swap/exclude, prefs panel) and `WeeklyMealView`,
+`GroceryList`, `swapAlternatives`, `recipeSteps`, `mealAccordion`; the nutrition
+widgets (`TodaysMacrosWidget`, `TodaysMealsWidget`, `NextMealWidget`, `WeeklyScorecardWidget`,
+`WaterWidget`/`useWaterLog`); and the `water.ts`/`cardio.ts`/`refeed.ts`/`mealCompletions.ts`/
+`foodId.ts` utils. Almost all already hardened by prior runs (NaN/÷0 guards, orphaned
+meal_index skipping, shared-key clamps, read-seam normalizeMeals). One real reachable
+UI→storage off-by-one remained in the water glass-dot control.
+
+### STEP 3 — Bug found + fix
+**`src/pages/Diet/index.tsx` (water glass-dot `onClick`, ~line 638→646).**
+- **Root cause:** the dot row rendered `onClick={() => updateWater(i < waterGlasses ? -(waterGlasses - i) : i + 1 - waterGlasses)}`.
+  For an empty dot (`i >= waterGlasses`) the delta `i + 1 - waterGlasses` correctly sets the
+  count to `i + 1` (matching the dot's `Set to {i+1} glasses` tooltip). For a FILLED dot
+  (`i < waterGlasses`) the delta `-(waterGlasses - i)` sets the count to `i` — exactly one
+  glass fewer than the tooltip promises. `updateWater` applies the glass delta to the TRUE
+  stored ml and persists it to `water_ml_<date>`, the key the Dashboard `WaterWidget`/
+  `useWaterLog` also read. So a user at 7 glasses tapping the 5th dot to correct their log
+  ("Set to 5 glasses") landed on 4 glasses → `water_ml` written 250 ml low and out of sync
+  with the Dashboard — a value-shown-doesn't-match-what's-stored defect triggered by a
+  direct, in-range user selection (not corrupt data).
+- **Fix (minimum change):** use the one delta `i + 1 - waterGlasses` for every dot, so a
+  click always stores exactly the labeled glass count. Empty-dot behavior is byte-identical
+  to before (no regression); the filled-dot case now matches its own tooltip. Reaching 0 is
+  still served by the existing − button (and clicking the top filled dot is now a correct
+  no-op instead of a silent −1). No engine/DB/schema change.
+
+### STEP 3 — Test
+`tests/unit/dietWaterGlassDots.test.tsx` (3 tests, jsdom): clicking a lower filled dot
+stores the labeled count (7→"Set to 5"→1250 ml, was 1000); clicking an empty dot fills to
+its label (unchanged); clicking the current top filled dot is a no-op. The first and third
+FAILED against the old off-by-one branch (stored 1000 ml) and pass after the fix.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (707 tests, +3 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-22 #2 ([FIX] — area (b) training engine + workout/session flows: the Training ▸ History ▸ Stats "Lift Progression" dropdown listed exercises it could not actually chart. `trackableExercises` (the dropdown source) counted distinct completed LOGS carrying the exercise, but `computeExerciseProgression` (the chart) groups its points BY DATE — so two completed sessions of the same exercise on the SAME calendar day (reachable via the Training tab's "↺ Redo", which starts a second workout that day) counted as 2 and listed the exercise, yet collapsed to a SINGLE progression point, so selecting it showed "Log at least 2 sessions with weight to see progression" — a dead dropdown entry. Fixed by counting distinct qualifying DATES so eligibility matches exactly what the chart can draw.)
 
 ### STEP 0 — Requested changes

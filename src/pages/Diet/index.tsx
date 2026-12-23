@@ -635,7 +635,15 @@ export default function Diet() {
                   {Array.from({ length: waterTarget }, (_, i) => (
                     <button
                       key={i}
-                      onClick={() => updateWater(i < waterGlasses ? -(waterGlasses - i) : i + 1 - waterGlasses)}
+                      // Clicking dot i sets the count to exactly i+1 — the value its
+                      // `Set to {i+1} glasses` tooltip promises. The filled branch
+                      // previously used `-(waterGlasses - i)`, which set the count to
+                      // `i` (one glass FEWER than the label): clicking the 5th dot at 7
+                      // glasses stored 4, writing the shared `water_ml_<date>` key
+                      // 250 ml low and desyncing it from the Dashboard widget. The
+                      // single delta below honors the label on both filled and empty
+                      // dots; the −/+ buttons still handle decrement to 0.
+                      onClick={() => updateWater(i + 1 - waterGlasses)}
                       title={`Set to ${i + 1} glass${i !== 0 ? 'es' : ''}`}
                       className={`w-7 h-7 rounded-md border text-sm transition-colors ${
                         i < waterGlasses
