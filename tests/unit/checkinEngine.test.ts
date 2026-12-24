@@ -339,4 +339,74 @@ describe('checkinEngine', () => {
       expect(adj.notes.some((n) => n.includes('too fast'))).toBe(true)
     })
   })
+
+  // A SUB-WEEK cadence (Daily / Every-3-Days — both first-class Check-In Schedule
+  // options) means the first follow-up check-in is only a day or two after the last.
+  // The single-interval fallback (used until there are >=2 priors) divides the raw
+  // weight delta by that fraction-of-a-week gap, amplifying ordinary overnight
+  // water/glycogen noise 2-7x into an extreme %/wk that trips "too fast"/"stalling"
+  // and whipsaws the stored calorie target off a single noisy weigh-in. The Progress
+  // weekly-rate display already refuses a rate below one week of span
+  // (computeWeeklyWeightRate's MIN_SPAN_WEEKS); the engine must defer too, or it
+  // adapts off noise while the UI shows "collecting data".
+  describe('sub-week cadence noise floor', () => {
+    it('does NOT fire "dropping too fast" off a one-day water drop on a daily cadence', () => {
+      // 84.0 -> 83.7 overnight (normal water loss). Raw: (-0.3)/(1/7 wk) = -2.1 kg/wk
+      // ≈ -2.5 %/wk, which WITHOUT a span floor trips the too-fast +150 branch.
+      const adj = calculateAdjustments(
+        { ...GOOD_CHECKIN, weight_kg: 83.7, check_in_date: '2026-01-02' },
+        { weight_kg: 84.0, week_number: 1, check_in_date: '2026-01-01' },
+        2000,
+        'cut',
+        [{ weight_kg: 84.0, week_number: 1, check_in_date: '2026-01-01' }]
+      )
+      // Deferred: no weight-driven calorie change off a sub-week delta.
+      expect(adj.calories_delta).toBe(0)
+      expect(adj.notes.some((n) => n.includes('too fast'))).toBe(false)
+      expect(adj.notes.some((n) => n.includes('holding calories steady'))).toBe(true)
+    })
+
+    it('does NOT fire "stalling" off a flat two-day weigh-in on an every-3-days cadence', () => {
+      // 84.0 -> 84.0 two days apart. Raw would read ~0 %/wk and trip the stall -100
+      // branch; with the span floor it defers instead.
+      const adj = calculateAdjustments(
+        { ...GOOD_CHECKIN, weight_kg: 84.0, check_in_date: '2026-01-03' },
+        { weight_kg: 84.0, week_number: 1, check_in_date: '2026-01-01' },
+        2000,
+        'cut',
+        [{ weight_kg: 84.0, week_number: 1, check_in_date: '2026-01-01' }]
+      )
+      expect(adj.calories_delta).toBe(0)
+      expect(adj.notes.some((n) => n.includes('stalling'))).toBe(false)
+      expect(adj.notes.some((n) => n.includes('holding calories steady'))).toBe(true)
+    })
+
+    it('still adapts once a full week has elapsed on a daily cadence (span >= 1 wk)', () => {
+      // Exactly 7 days apart: real weekly signal, not noise. 84.0 -> 82.0 = -2.38 %/wk
+      // → genuinely too fast → +150, as before.
+      const adj = calculateAdjustments(
+        { ...GOOD_CHECKIN, weight_kg: 82.0, check_in_date: '2026-01-08' },
+        { weight_kg: 84.0, week_number: 1, check_in_date: '2026-01-01' },
+        2000,
+        'cut',
+        [{ weight_kg: 84.0, week_number: 1, check_in_date: '2026-01-01' }]
+      )
+      expect(adj.calories_delta).toBe(150)
+      expect(adj.notes.some((n) => n.includes('too fast'))).toBe(true)
+    })
+
+    it('leaves legacy no-date rows on the unchanged 1-week assumption', () => {
+      // No check_in_date on either side → the span floor cannot apply, so the single
+      // -100 stall still fires exactly as before (regression guard for legacy data).
+      const adj = calculateAdjustments(
+        { ...GOOD_CHECKIN, weight_kg: 85 },
+        { weight_kg: 85, week_number: 1 },
+        2000,
+        'cut',
+        [{ weight_kg: 85, week_number: 1 }]
+      )
+      expect(adj.calories_delta).toBe(-100)
+      expect(adj.notes.some((n) => n.includes('Weight stalling'))).toBe(true)
+    })
+  })
 })

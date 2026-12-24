@@ -89,20 +89,36 @@ function weeksBetweenDates(fromDate: string | undefined, toDate: string | undefi
   return weeks > 0 ? weeks : null
 }
 
+// Minimum elapsed span (in weeks) before a weight signal is trusted. Mirrors the
+// Progress display's MIN_SPAN_WEEKS (src/utils/weeklyRate.ts): below one week,
+// dividing a raw delta by a fraction-of-a-week extrapolates day-to-day water /
+// glycogen noise ~2-7x into an extreme %/wk. On a sub-week cadence (Daily /
+// Every-3-Days — both first-class Check-In Schedule options) that whipsaws the
+// calorie target off a single noisy weigh-in, so the engine defers a weight-driven
+// change until the span is real — exactly as the UI defers its weekly-rate display.
+const MIN_TREND_SPAN_WEEKS = 1
+
+// Returns the single-interval %/bodyweight-per-week change, or null when there is no
+// usable signal yet: no prior check-in, or (when both dates are known) the two
+// weigh-ins are under a week apart so the rate would be noise rather than a trend.
 function weightTrend(
   current: number,
   currentDate: string | undefined,
   previous: PreviousCheckin | null,
   bodyweight: number
-): number {
-  if (!previous) return 0
+): number | null {
+  if (!previous) return null
   // Guard against a 0 / non-finite bodyweight which would make pctChange NaN/Infinity
   // and silently break every downstream calorie-adjustment branch.
-  if (!Number.isFinite(bodyweight) || bodyweight <= 0) return 0
+  if (!Number.isFinite(bodyweight) || bodyweight <= 0) return null
   // Normalize to a per-week rate using the actual gap between check-in dates so a
-  // biweekly / every-3-days schedule isn't misread as a weekly change. Falls back
-  // to a 1-week assumption when dates are unavailable (unchanged legacy behavior).
-  const weeksDiff = weeksBetweenDates(previous.check_in_date, currentDate) ?? 1
+  // biweekly / every-3-days schedule isn't misread as a weekly change. When both
+  // dates are known but under MIN_TREND_SPAN_WEEKS apart, defer rather than amplify
+  // the sub-week noise (see MIN_TREND_SPAN_WEEKS). Dates unavailable (legacy rows)
+  // keeps the 1-week assumption so behavior there is unchanged.
+  const rawWeeks = weeksBetweenDates(previous.check_in_date, currentDate)
+  if (rawWeeks !== null && rawWeeks < MIN_TREND_SPAN_WEEKS) return null
+  const weeksDiff = rawWeeks ?? 1
   const change = (current - previous.weight_kg) / weeksDiff
   return (change / bodyweight) * 100
 }
@@ -204,7 +220,7 @@ export function calculateAdjustments(
   // so the recovery branch below can retract it when low recovery cancels the cut.
   let stallNoteIndex = -1
 
-  if (goal === 'cut' || goal === 'recomp') {
+  if ((goal === 'cut' || goal === 'recomp') && pctChange !== null) {
     if (pctChange < -1.5) {
       calories_delta = 150
       notes.push(`${w} dropping too fast — added 150 kcal to preserve muscle mass.`)
@@ -219,6 +235,12 @@ export function calculateAdjustments(
     } else if (pctChange >= -1.0 && pctChange <= -0.3) {
       notes.push(`${usingTrend ? 'Weight trend' : 'Weight loss'} on track (0.3–1% per week). Keep current approach.`)
     }
+  } else if ((goal === 'cut' || goal === 'recomp') && (previous || recentCheckins.length > 0)) {
+    // There IS prior history but no usable weight signal — the only way to reach here
+    // is the single-interval fallback deferring a sub-week gap (see MIN_TREND_SPAN_WEEKS).
+    // Hold calories steady instead of reacting to day-to-day noise, and say why so the
+    // feedback matches the Progress page's "collecting data" state.
+    notes.push('Checked in again within a week — holding calories steady until there is at least a week between weigh-ins to read a real weight trend.')
   }
 
   const recoveryScore = (current.energy_level + current.sleep_quality) / 2

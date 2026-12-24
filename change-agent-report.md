@@ -1,5 +1,57 @@
 # Change Agent Report
 
+## Run: 2026-12-24 ([FIX] — area (c) check-in + Progress + adaptive nutrition: the adaptive calorie engine whipsawed the diet target off a sub-week check-in. On a Daily or Every-3-Days cadence — both first-class Settings ▸ Check-In Schedule options — the 2nd check-in has only one prior, so `calculateAdjustments` takes the single-interval fallback `weightTrend`, which divides the raw weight delta by the ACTUAL fraction-of-a-week gap. A normal 0.3 kg overnight water drop on a daily cadence → (−0.3)/(1/7 wk) = −2.1 kg/wk ≈ −2.5 %/wk → trips the "dropping too fast" branch → +150 kcal written to `diet_plans.calories_target` off one night's water weight (symmetrically, a flat two-day weigh-in trips "stalling" → −100 kcal). The Progress weekly-rate display already refuses to show a rate below one week of span (`computeWeeklyWeightRate`'s `MIN_SPAN_WEEKS = 1`, whose comment calls out this exact ~7× noise amplification), so the engine adapted off noise while the UI said "collecting data" — a backend adaptive-nutrition error + DB↔UI desync. Fixed by giving the engine the same floor: a new `MIN_TREND_SPAN_WEEKS = 1` makes `weightTrend` return `null` (no signal) when both dates are known and the gap is under a week; `calculateAdjustments` then makes no weight-driven calorie change for that check-in and adds a "holding calories steady until there is at least a week between weigh-ins" note. Legacy no-date rows keep the unchanged 1-week assumption; the robust multi-check-in Theil–Sen trend (≥2 priors) and all weekly/biweekly behavior are untouched.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (the only `- [ ]`
+matches are in the format-documentation header, not the queue). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (707 tests, 125 files) at baseline
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Area audited: (c) check-in + Progress + adaptive nutrition (primary; (f) re-traced)
+Rotated off 2026-12-23 #2's (e) and #1's (a); (c) was the least-recently-PRIMARY area
+(last primary 2026-12-18 #2). Deep-read the full surface and traced every SCOPE path:
+`checkinEngine.ts` (`parseAdjustments`, `clampCheckinWeightKg`, `weeksBetweenDates`,
+`weightTrend`, `weightTrendPct` Theil–Sen, `calculateAdjustments`), `checkinHandlers.ts`
+(submit / submitMissed / update / history / latest / nextAllowed — week_number renumber,
+duplicate + interval + early guards, corrupt-target tolerance, meals re-scale via
+`normalizeMeals`), `checkinSchedule.ts` (frontend ≡ backend, only comments differ),
+`progressHandlers.ts`, the Progress page (weekly rate, projection, body-comp YMCA,
+measurement/wellness charts, diet consistency), the CheckIn page (prefill sync, auto-fill
+adherence, missed-slot fill, edit flow), `WeightChart`/`MeasurementsChart`,
+`CheckinFeedbackWidget`/`RecentCheckinsWidget`, `weeklyRate`/`weeksTracked`/`targetWeight`,
+the `weekly_checkins` schema + v10 migration + `namedParams`. Also re-traced (f) shows/
+date-week (`showDates.ts`, `showHandlers.ts`, `competitionPrep.ts` `buildPrepTimeline`/
+`getWeekGuidance`, `dates.ts` `getShowCountdown`, PeakWeek/PrepPace widgets, Education/
+Settings show lists): no reachable defect — all hardened by prior runs.
+
+### STEP 3 — Fix (one focused fix)
+`electron/services/checkinEngine.ts`: added `MIN_TREND_SPAN_WEEKS = 1`; `weightTrend`
+(l.~104) now returns `number | null` and returns `null` when `weeksBetweenDates` is known
+and `< 1` week (and for the existing no-prior / bad-bodyweight guards); `calculateAdjustments`
+(l.~223) gates the cut/recomp weight block on `pctChange !== null` and adds a deferral note
+in the `else if` for the "prior exists but sub-week gap" case. No SQL change — the engine
+simply declines to adapt on a span the UI already treats as too short to read.
+
+### STEP 3b — Test added
+`tests/unit/checkinEngine.test.ts` → new `describe('sub-week cadence noise floor')` with 4
+cases: daily one-day water drop no longer fires "too fast" (now delta 0 + holding-steady
+note); flat two-day weigh-in no longer fires "stalling"; a full-week (7-day) gap STILL
+adapts (+150) so real weekly signal is preserved; legacy no-date rows keep the −100 stall
+(regression guard). The first two FAIL on pre-fix code (+150 / −100), pass after.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (711 tests / 125 files; +4 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-23 #2 (NO BUG FOUND — area (e) widgets (dashboard + Training/Nutrition tabs) + localStorage stores deep-audited end-to-end; every reachable SCOPE error path already guarded by prior runs)
 
 ### STEP 0 — Requested changes
