@@ -13,6 +13,7 @@ import { computeWeeklyWeightRate } from '../../utils/weeklyRate'
 import { computeWeeksTracked } from '../../utils/weeksTracked'
 import { parseTargetWeightKg } from '../../utils/targetWeight'
 import { countLoggedMealsInClosedRange } from '../../utils/mealCompletions'
+import { computeDietConsistencyStreak } from '../../utils/dietConsistencyStreak'
 import { localDateStr, weekStartMonday, addDays, getShowCountdown } from '../../utils/dates'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LineChart, Line, CartesianGrid, Legend } from 'recharts'
 import type { ProgressPhoto } from '../../types'
@@ -550,8 +551,9 @@ export default function Progress() {
           <div className="flex items-center justify-between mb-4">
             <h2 className="font-semibold text-gray-100">8-Week Diet Consistency</h2>
             {(() => {
-              const streak = [...dietConsistency].reverse().findIndex(d => d.pct < 80)
-              const streakCount = streak === -1 ? dietConsistency.length : streak
+              // The current (last) week is still in progress, so a not-yet-logged
+              // day must not erase a real streak — see computeDietConsistencyStreak.
+              const streakCount = computeDietConsistencyStreak(dietConsistency)
               return streakCount >= 2 ? (
                 <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-green-900/30 text-green-400 border border-green-800/40">
                   {streakCount}-wk streak

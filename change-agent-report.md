@@ -1,5 +1,71 @@
 # Change Agent Report
 
+## Run: 2026-12-24 ([FIX] — area (c) check-in + Progress + adaptive nutrition: the Progress tab's "8-Week Diet Consistency" streak badge wrongly let the in-progress current week erase a real multi-week streak. The card builds 8 weeks oldest→newest; the LAST entry is the current week, whose pct is prorated to the days elapsed SO FAR this week — including today. So before today's meals are logged the current week necessarily reads low: Monday morning = 0%, and on most mid-week mornings one full elapsed day is still unlogged (e.g. Thursday with Mon–Wed fully logged = 3/4 days = 75%). The badge logic was `streakCount = [...weeks].reverse().findIndex(d => d.pct < 80)`, which counts from the current week — so that routine morning dip made `findIndex` return 0 and ZEROED the badge, even when the prior N weeks were all ≥80%. A dedicated athlete who logged every meal for weeks saw the "N-wk streak" badge vanish every morning until they finished logging the day. This is the exact "don't let the in-progress period break the streak" defect `computeTrainingStreak`/`computeAdherenceStreak` already fix; the diet-consistency streak was the one surface still missing the guard. Fixed by extracting a pure `computeDietConsistencyStreak(weeks)` that SKIPS the still-in-progress newest week when it is below threshold (neither counts it nor treats it as a break) and counts the completed prior weeks — identical to the old result in every case EXCEPT the current-week-still-short case. A fully-elapsed prior week below threshold still breaks the streak as before.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** (the only two `- [ ]`
+matches are in the format-documentation header, not the queue — all 13 real items
+remain checked off). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (707 tests, 125 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall
+binary 403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (c) check-in + Progress + adaptive nutrition
+Rotated off run 2026-12-23 #2's area (e) (and #1's (a), 12-22 #2's (b)). Deep-read the
+check-in + Progress + adaptive-nutrition surface end-to-end: `checkinHandlers.ts`
+(submit / submitMissed / update week_number + duplicate/early guards, trend windows),
+`checkinEngine.ts` (clampCheckinWeightKg, weightTrend / Theil–Sen `weightTrendPct`,
+`calculateAdjustments` cut/recomp/bulk + recovery/stress/adherence branches),
+`checkinSchedule.ts` (getNextCheckinDate anchor-walk, countMissedBetween ÷0 guard,
+computeMissedSlots), `progressHandlers.ts`, and the whole Progress page
+(`pages/Progress/index.tsx`): `computeEstimatedBF` (clamped [3,60]), `weeksUntil` /
+`getShowCountdown` / `showActive` gate, `computeWeeklyWeightRate`, `computeWeeksTracked`,
+`parseTargetWeightKg`, `trendStatus`/required-rate math, body-composition card,
+measurement history, weekly-adherence bars, and `WeightChart.buildWeightChartData`.
+Also re-checked the shared count helpers (`mealCompletions.ts` family — note
+`meals:unlogCompletion` DELETEs the row, so `completed` is effectively always 1, making
+the index-only counts correct) and the streak utils. Nearly all paths already hardened by
+prior runs; the one reachable UI↔state defect remaining was the diet-consistency streak
+badge's treatment of the in-progress current week.
+
+### STEP 3 — Bug found + fix
+**`src/pages/Progress/index.tsx` (diet-consistency streak badge, ~line 552) +
+new `src/utils/dietConsistencyStreak.ts`.**
+- **Root cause:** `dietConsistency` is 8 weeks oldest→newest; `weeks[last]` is the
+  current week, prorated to elapsed days (target = mealCount × daysElapsed, daysElapsed
+  includes today). Before the day's meals are logged, the current week reads below 80%
+  (Mon AM = 0%; Thu AM with Mon–Wed logged = 75%). The badge used
+  `findIndex(d => d.pct < 80)` counting FROM the current week, so that daily dip made
+  the index 0 → `streakCount` 0 → badge hidden, erasing an otherwise valid N-week streak
+  (a demoralizing, reachable-every-morning desync on a prep metric). Same bug class the
+  training/adherence streaks already fixed by never letting the in-progress period break
+  the streak.
+- **Fix:** extracted the badge math into a pure, testable
+  `computeDietConsistencyStreak(weeks, threshold=80)` that walks newest→oldest and, when
+  the NEWEST (current) week is below threshold, SKIPS it (no count, no break) and
+  continues into the fully-elapsed prior weeks; a below-threshold prior (fully-elapsed)
+  week still breaks. Behavior is identical to the old findIndex logic in every case
+  except the current-week-still-short case. Progress now calls the helper.
+
+### Tests added
+`tests/unit/dietConsistencyStreak.test.ts` (7 tests): the morning-dip REGRESSION
+(current week 0%, prior 7 weeks ≥80% → 7, not the old 0); current-week-compliant counts
+it; a fully-elapsed prior week below threshold still breaks; parity with the old behavior
+when the current week is compliant; current-low-no-priors → 0; empty window → 0; all
+compliant counts every week.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (714 tests, 126 files; +7 from the new file)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-23 #2 (NO BUG FOUND — area (e) widgets (dashboard + Training/Nutrition tabs) + localStorage stores deep-audited end-to-end; every reachable SCOPE error path already guarded by prior runs)
 
 ### STEP 0 — Requested changes
