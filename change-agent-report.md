@@ -1,5 +1,85 @@
 # Change Agent Report
 
+## Run: 2026-12-25 (NO BUG FOUND — area (b) training engine + workout/session flows deep-audited end-to-end, cross-checked (f) shows/date logic and the backend engines/handlers; every reachable SCOPE error path already guarded by prior runs)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all 13 real queue
+items remain checked off (the only `- [ ]` tokens are in the format-documentation
+header, not the queue). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (714 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary
+403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (b) training engine + workout/session flows
+Rotated off run 2026-12-24's area (c); (b) was last a PRIMARY on 2026-12-22 #2. Traced
+every SCOPE error path (empty/first-run, extreme/NaN/negative/huge inputs,
+double-submit, cancelled/duplicate writes, corrupt/hand-edited DB + localStorage,
+timezone/DST + week-rollover, DB↔UI desync) end-to-end through:
+
+- **Engine** `trainingEngine.ts` — `generateTrainingPlan` (freq/exPerSession/setsPerEx/
+  maxSets all NaN/0/negative-guarded, falling back to undefined→builder default),
+  `normalizeExercises` (corrupt/null-entry read-seam coercion), `clampWeeksTotal`/
+  `computeWeeksTotal`, `getSets`/`buildExercises`, and ALL five split builders
+  (PPL / upper-lower / Arnold / bro / full-body) — verified none can emit an EMPTY
+  session even at `minimal` equipment where a muscle group collapses to one lift
+  (`.filter(Boolean)` + `rotateOne` length-preservation + core fallbacks cover it).
+- **IPC** `workoutHandlers.ts` (`sanitizeReps`/`sanitizeWeightKg` write-seam clamps on
+  every entry point: logSet / updateSet / saveSetsBatch; local-date `workout:start`;
+  `workout:history` LIMIT guard; undefined→NULL binding coercion) and the whole of
+  `planHandlers.ts` (AI + rule-based generate/refine/applyAIRequest: `clampWeeksTotal`
+  on untrusted model weeks_total, `normalizeExercises`/`normalizeMeals` at every read,
+  `plan:updateSession` empty-session rejection, maxSetsOverride sanitize + server-side
+  cap, ENUM/NUMERIC_BOUNDS allowlist on AI setting changes, meal_count persistence +
+  `clearOrphanedMealCompletions` on every diet write, `reorderMeals` completion remap).
+- **UI** `WorkoutSession.tsx` (positional per-exercise state so duplicate names stay
+  distinct, `clampSetCount`/`parseRepMidpoint` seeds, rest-timer interval dep-trick,
+  weight kg↔display round-trip, batch-save completion), `WorkoutLogEditor.tsx`,
+  `SessionEditor.tsx` (sets `clampSetCount`, empty-session Save guard), `WorkoutStats.tsx`
+  (PR/e1RM/trackable all reps>0-guarded, month-calendar offsets, tonnage/muscle-volume
+  week bounds, adherence ÷0 floors), and `pages/Training/index.tsx` (countdown prepPct,
+  weekly muscle sets, session cards, history list with `findPrevSessionLog`/
+  `topSetByExercise`).
+- **Utils** `clampSetCount`, `parseRepMidpoint` (number/absent coercion),
+  `detectNewPRs`, `prevSessionLog` (null-session_id guard), `topSetByExercise`,
+  `exerciseTrend`, `trainingBurn` (MAX_SESSION_MINUTES cap + bodyweight/duration
+  guards + shared `currentBodyweightKg`), `weeklySessionProgress`, `trainingStreak`
+  (in-progress-week-never-breaks).
+- **Cross-checks (f) + backend:** `showHandlers.ts`/`showDates.ts`/`dates.ts`
+  (local-midnight/local-date everywhere, `getShowCountdown` isPast, setPrimary past
+  guard, diet-regen gating on primary-date change), `checkinHandlers.ts`/
+  `checkinEngine.ts`/`checkinSchedule.ts` (week_number date-ordering, dup/early guards,
+  Theil–Sen `weightTrendPct` dx≤0 skip, `countMissedBetween` interval≤0 guard),
+  `nutritionEngine.ts` core (`buildMeals`/`getMealTemplates` snack/meal clamps,
+  `calcBMR` NaN guard, portion clamps, refeed/cook/prep-style passes),
+  `mealCompletions.ts` orphan-skipping counts, `userSanitize.ts` write-seam clamps,
+  `database/schema.ts`+`db.ts` migrations, and all renderer
+  `JSON.parse(localStorage…)` sites (every one wrapped in try/catch).
+
+### STEP 3 — Bug found + fix
+**None.** Every reachable user-induced / backend SCOPE error path in area (b) (and the
+cross-checked surfaces) is already defended by an explicit guard at the correct seam,
+each documented with the prior-run comment that added it. The couple of residual
+cross-surface approximations noted during the trace (e.g. `TrainingVolumeWidget`'s
+"net kcal/day" averaging burn over all sessions vs only timestamped ones; "sets logged"
+counting `reps_actual != null` vs WorkoutStats' `!skipped`) are labelled estimates
+("~") that measure slightly different things — not incorrect output, reachable crashes,
+or DB↔UI desyncs — so fixing them would be a taste/refactor change, explicitly OUT of
+scope. No real, reachable defect was found; per the routine's rules, no fix was
+fabricated and no code was changed.
+
+### STEP 4 — Verification
+No code changed this run (report-only). Baseline re-confirmed GREEN:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (714 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-24 ([FIX] — area (c) check-in + Progress + adaptive nutrition: the Progress tab's "8-Week Diet Consistency" streak badge wrongly let the in-progress current week erase a real multi-week streak. The card builds 8 weeks oldest→newest; the LAST entry is the current week, whose pct is prorated to the days elapsed SO FAR this week — including today. So before today's meals are logged the current week necessarily reads low: Monday morning = 0%, and on most mid-week mornings one full elapsed day is still unlogged (e.g. Thursday with Mon–Wed fully logged = 3/4 days = 75%). The badge logic was `streakCount = [...weeks].reverse().findIndex(d => d.pct < 80)`, which counts from the current week — so that routine morning dip made `findIndex` return 0 and ZEROED the badge, even when the prior N weeks were all ≥80%. A dedicated athlete who logged every meal for weeks saw the "N-wk streak" badge vanish every morning until they finished logging the day. This is the exact "don't let the in-progress period break the streak" defect `computeTrainingStreak`/`computeAdherenceStreak` already fix; the diet-consistency streak was the one surface still missing the guard. Fixed by extracting a pure `computeDietConsistencyStreak(weeks)` that SKIPS the still-in-progress newest week when it is below threshold (neither counts it nor treats it as a break) and counts the completed prior weeks — identical to the old result in every case EXCEPT the current-week-still-short case. A fully-elapsed prior week below threshold still breaks the streak as before.)
 
 ### STEP 0 — Requested changes
