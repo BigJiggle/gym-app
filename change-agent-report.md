@@ -1,5 +1,86 @@
 # Change Agent Report
 
+## Run: 2026-12-25 #2 (NO BUG FOUND — area (a) nutrition engine + Diet flows deep-audited end-to-end; (f) shows/competition + date/week logic cross-checked and confirmed clean, consistent with the 12-21 and 12-17 clean audits. Every reachable SCOPE error path is already defended at the correct seam by prior runs.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queued items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the
+queue). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (714 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary
+403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (a) nutrition engine + Diet flows (rotating off 12-25 #1's (b))
+Picked (a) over a third consecutive (f) pass because (f) was confirmed clean on both
+12-21 (`70f5450`) and 12-17 (`75ebd25`); (a) is the richer surface and yielded the
+most recent Diet-area fixes. Traced every SCOPE error path (empty/first-run, extreme/
+NaN/negative/huge/0 inputs, double-submit, corrupt/hand-edited DB + localStorage,
+unit edges, timezone/DST + week-rollover, DB↔UI desync, unguarded division) through:
+
+- **Engine** `nutritionEngine.ts` — `getPhaseAwareDeficit` (undefined weeks-out → true
+  maintenance; phase thresholds), `calcPortionStr` (display-only; `ROLE_MIN/MAX_G`
+  clamps + `!calPer100g` fallback), `buildMeals` (`MIN_CALORIE_TARGET` floor on
+  non-finite/0 `totalCal`; `rawSnackCount = round(Number(..))` then clamp 0–20;
+  `mainCount>0`-guarded `perMainCal`; `mainCalories = max(0, …)`; snack-by-name split),
+  `getMealTemplates` (curated 3–6 sets + 1–2 earliest-slot + 7+ cycling for mains,
+  3-slot snack cycling → `length === mainCount + snackCount` exactly, so
+  `mainCount = length − snackCount` is always the real main count), `clampWeightKg`
+  (30–300 kg floor/cap), `sanitizeCalorieTarget`, cook-time (`applyCookingStyle`) and
+  prep-style (`applyPrepStyle`) passes (food-identity only, macros untouched), refeed
+  (`applyRefeedToMeals`).
+- **IPC** `planHandlers.ts` `plan:swapMeal` (normalizeMeals read-seam so `mealIndex`
+  matches the UI's normalized list; bounds check) and `plan:reorderMeals` (normalize
+  before the count check; full-permutation recovery with `used[]` tie-break; remap
+  today/future completions via delete-then-reinsert to dodge the UNIQUE constraint;
+  only remap on a true permutation), plus `checkinHandlers.ts` `checkin:submit`
+  recalc (`Number(…)||0` + `max(1200, …)` on the stored target; `clampWeightKg` on the
+  just-submitted weigh-in; floored ratio divisor so a 0 target can't scale meals to
+  NaN) and `regenerateDietForGoal` / `clearOrphanedMealCompletions`.
+- **UI** `pages/Diet/index.tsx` — refeed `displayMeals` vs baseline `dietPlan.meals`
+  for all index persistence, `activeMealIndex` (earliest uneaten), snack-only
+  drag-reorder with `dietPlan.meals` splice + completion reload, `toggleMealEaten` /
+  `isMealEaten` positional keys, Today's-Intake consumed sums reading `displayMeals`,
+  `refeedDayOfWeek` localStorage seed (parse + 0–6 range guard), water glass/ml
+  conversion via `clampWaterMl`/`nextWaterMl`, and the weekly tab's `meal_index`-keyed
+  aggregates (all `?? 0`-guarded against orphaned indices).
+- **Cross-check (f) shows/competition + date/week:** `showDates.ts`
+  (`weeksUntilShow` local-midnight floor; `localToday` en-CA local date — proved
+  `weeksUntilShow === getShowCountdown().weeks` via the `floor(floor(x)/7)=floor(x/7)`
+  identity), `showHandlers.ts` (`syncPrimaryToNearest`/`persistProfileShowDate`/
+  `persistProfileDivision`/`shows:add|delete|cancelShow` before/after primary-date
+  gating, malformed-date reject, `setPrimaryShow` past-guard), `dates.ts`
+  (`parseLocalDate`/`addDays`/`weekStartMonday`/`getShowCountdown.isPast`),
+  `competitionPrep.ts` (`getWeekGuidance` complete 0→17+ bands; `buildPrepTimeline`
+  current-week surfacing + cap; `PEAK_WEEK_PROTOCOL` daysOut 7→1 ↔ `totalDays+1`),
+  `carbLoad.ts` (non-finite/≤0 bodyweight → null), `checkinSchedule.ts`
+  (`getNextCheckinDate` anchor-walk/biweekly-14-min; `countMissedBetween` interval≤0
+  guard; `effectiveInterval`), and the countdown widgets (NavSidebar / QuickStats /
+  PrepPace / PeakWeek — all on the canonical floor-based `getShowCountdown`).
+
+### STEP 3 — Bug found + fix
+**None.** Every reachable user-induced / backend SCOPE error path in area (a) (and the
+cross-checked (f) surface) is already defended by an explicit guard at the correct
+seam, each documented with the prior-run comment that added it. Two handlers in
+`showHandlers.ts` — `shows:update` (whose `?? null` on division/federation/notes would
+wipe those fields on a partial update) and `shows:setPrimary` — are exposed in the
+preload but have **no renderer caller** (only tests invoke them; the Settings UI offers
+only add / cancel / delete), so their behavior is not a *reachable* defect; editing dead
+handlers would be a speculative change, explicitly OUT of scope. No real, reachable
+defect was found; per the routine's rules, no fix was fabricated and no code was changed.
+
+### STEP 4 — Verification
+No code changed this run (report-only). Baseline re-confirmed GREEN at STEP 1:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (714 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-25 (NO BUG FOUND — area (b) training engine + workout/session flows deep-audited end-to-end, cross-checked (f) shows/date logic and the backend engines/handlers; every reachable SCOPE error path already guarded by prior runs)
 
 ### STEP 0 — Requested changes
