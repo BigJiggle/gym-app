@@ -1,5 +1,111 @@
 # Change Agent Report
 
+## Run: 2026-12-27 (NO BUG FOUND — area (d) onboarding + Settings + reset + data lifecycle deep-audited end-to-end; cross-checked (f) show/date logic, the (c) adaptive-nutrition engine core, and swept every localStorage JSON.parse site app-wide. Every reachable SCOPE error path is already defended at the correct seam by prior runs; rotated off 12-25 #2's (a) and 12-25's (b).)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the
+queue). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean, exit 0)
+- `npm test` → PASS (714 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary
+403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (d) onboarding + Settings + reset + data lifecycle
+Picked (d) as the least-recent primary (last a primary on 2026-12-22; recent primaries
+were (a) 12-25 #2, (b) 12-25, (c) 12-24, (e) 12-23 #2). Traced every SCOPE error path
+(empty/first-run, extreme/NaN/negative/huge/0 inputs, double-submit, corrupt/hand-edited
+DB + localStorage, unit edges kg↔lb / cm↔ft-in / ml↔oz, timezone/DST + week-rollover,
+out-of-range selections, DB↔UI desync, unguarded division) through:
+
+- **Reset / data lifecycle** `utils/resetData.ts` (`isPreservedKey` whitelist =
+  `daily_weight_log` / `water_target_ml` / `water_ml_*`; `isValidWeighIn` canonical
+  `YYYY-MM-DD` + finite-positive guard; `mergeWeighIns` check-in-seed-then-daily-override
+  dedupe; `resetLocalData` collect-then-delete so the index isn't mutated mid-iterate),
+  `store/userStore.ts` `resetAllData` (DB cascade → fold preserved check-in weigh-ins →
+  soft `set` → hard `window.location.reload()` so planStore/cardioStore/widget-layout
+  singletons can't resurrect deleted data), and `ipc/userHandlers.ts` `user:resetAll`
+  (snapshot `weekly_checkins` date+weight BEFORE the `DELETE FROM users` cascade).
+- **Write seam** `ipc/userSanitize.ts` — `sanitizeUserUpdate` drops `undefined` + every
+  non-finite number (cleared field → NaN never NULLs a NOT-NULL column), clamps
+  age(16–80)/height(100–250)/weight(30–300)/freq(2–6)/exPerSession(3–12)/sets(2–8)/
+  meal(1–20)/snack(0–20)/bodyfat(3–60), and deliberately drops the DERIVED
+  `show_date`/`division` so a profile edit can't ghost-write or desync them;
+  `sanitizeUserCreate` drops an orphaned division with no backing show_date;
+  `parseUser`/`safeJsonArray` degrade a corrupt JSON TEXT cell to `[]` so one bad cell
+  can't brick `user:get` on launch.
+- **Onboarding** `useOnboarding` (7-step flow, `next`/`back` clamped to 1..totalSteps),
+  `index.tsx` (`validateStep` age/height/weight/experience bounds; submit guarded by
+  `submitting`; trimmed key persisted before plan gen; navigate-before-generate),
+  `Step1Personal` (cm↔ft/in round-then-split so no impossible 5′12″; lb↔kg; `parseFloat||0`
+  guards; `>0` write guard), `Step2Goals` (`show_date` date input `min={today}`,
+  select-driven division), `Step3Training` (slider freq), `Step4Nutrition`
+  (`clamp(round())` on meal 1–20 / snack 0–20 steppers), `Step5FoodSetup`
+  (array-toggle exclusions/preferences, `.slice(0,30)` lists).
+- **Settings** `pages/Settings/index.tsx` — `handleSaveProfile` (`body_fat_pct '' →
+  undefined`); zoom range 50–300; check-in schedule entirely select/button-driven (no
+  free numeric); imperial height/weight inputs (`parseFloat`, NaN dropped at sanitize);
+  show add (`show_date` required-guard, `is_primary` = first-show-only, error surfaced,
+  `showAdding` double-submit guard), cancel/delete (confirm + goal-picker on no-upcoming);
+  Claude-key save (consumers all read `?.value?.trim() ?? ''`, so even an untrimmed
+  stored key is trimmed before every API/gating use).
+- **Settings store** `settingsStore.ts` (`DEFAULTS` spread so a missing key never reads
+  undefined; `applyThemeName` resets all theme classes before applying).
+
+### Cross-checks
+- **(f) show/date logic** — `utils/dates.ts` `getShowCountdown` (local-noon show vs
+  local-midnight today; the 12-h noon buffer absorbs ±1 h DST drift so the `floor` never
+  flips; `isPast = rawDays < 0` distinct from clamped `totalDays 0`), `addDays`/
+  `weekStartMonday` (calendar-day arithmetic, DST-immune), `data/competitionPrep.ts`
+  `getWeekGuidance` (complete 0→17+ bands) + `buildPrepTimeline` (current-week surfacing
+  past the 24-week cap), `utils/carbLoad.ts` (non-finite/≤0 → null), `electron/ipc/
+  showHandlers.ts` (`syncPrimaryToNearest` `show_date >= today` keeps show-day primary;
+  `persistProfileShowDate`/`persistProfileDivision` malformed-date reject; add/update/
+  delete/cancel regen-diet only on a real primary-date move), `electron/services/
+  checkinSchedule.ts` + `utils/checkinSchedule.ts` (`countMissedBetween` interval≤0 →0
+  anti-freeze; day-mode `guard<7` loop cap; `effectiveInterval` 7/14 for day mode).
+- **(c) adaptive-nutrition engine** `electron/services/checkinEngine.ts` —
+  `parseAdjustments` (corrupt `adjustments` cell → safe shape so `.notes.map` can't
+  crash the Dashboard), `clampCheckinWeightKg` (30–300 or null), `weeksBetweenDates`
+  (non-positive/unparseable → null), `weightTrend` (bodyweight≤0 → 0), `weightTrendPct`
+  (Theil–Sen median, `dx<=0` same-day pairs skipped so no ÷0→Infinity, <2 priors → null
+  fallback to single-week delta), `calculateAdjustments` (first-check-in `(previous ||
+  usingTrend)` guard; low-recovery retracts the staged stall note so feedback matches the
+  applied delta).
+- **localStorage corruption sweep** — every app-wide `JSON.parse` on a localStorage value
+  (`DailyWeighInWidget`, `useWidgets`, `createWidgetStore`, `localStore`,
+  `PrepGuidanceWidget`, `cardioStore`, `Diet/index.tsx` ×2, `GroceryList`,
+  `Education/index.tsx` ×5) is wrapped in try/catch with an array/shape fallback, so a
+  hand-edited non-JSON or wrong-type cell degrades gracefully instead of throwing in a
+  render or click handler.
+
+### STEP 3 — Bug found + fix
+**None.** Every reachable user-induced / backend SCOPE error path in area (d) (and the
+cross-checked (f)/(c) surfaces and the localStorage sweep) is already defended by an
+explicit guard at the correct seam, each documented with the prior-run comment that
+added it. The one asymmetry noted — the Settings Claude-key `Save` does not `.trim()`
+while onboarding does — is NOT a reachable defect: every main-process consumer reads
+`claude_api_key` as `?.value?.trim() ?? ''`, so a trailing-whitespace paste (the common
+case) behaves identically, and only a pure-whitespace key (a degenerate input) would
+briefly desync the "connected" dot; "fixing" it would be a speculative change to
+effectively-correct code, explicitly OUT of scope. The dead `shows:update` handler
+(`?? null` would blank division/federation/notes on a partial update) has no renderer
+caller — the Settings UI exposes only add/cancel/delete — so it remains an unreachable,
+out-of-scope non-defect as prior runs recorded. No real, reachable defect was found; per
+the routine's rules, no fix was fabricated and no code was changed.
+
+### STEP 4 — Verification
+No code changed this run (report-only). Baseline re-confirmed GREEN at STEP 1:
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (714 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-25 #2 (NO BUG FOUND — area (a) nutrition engine + Diet flows deep-audited end-to-end; (f) shows/competition + date/week logic cross-checked and confirmed clean, consistent with the 12-21 and 12-17 clean audits. Every reachable SCOPE error path is already defended at the correct seam by prior runs.)
 
 ### STEP 0 — Requested changes
