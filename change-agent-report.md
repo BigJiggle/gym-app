@@ -1,5 +1,79 @@
 # Change Agent Report
 
+## Run: 2026-12-28 #2 (NO BUG FOUND — area (e) widgets (dashboard + Training/Nutrition tabs) + localStorage stores deep-audited end-to-end. Every reachable SCOPE error path — corrupt/hand-edited localStorage, extreme/NaN/negative inputs, double-submit/rapid-toggle, cancelled drags, unit edges, unguarded division, orphaned meal indices, DB↔UI desync — is already defended at the correct seam by prior runs. Rotated off 12-28 #1's (f), 12-27's (d), 12-25 #2's (a), 12-25's (b); (e) was last a primary on 12-23 #2.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the
+queue). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean, exit 0)
+- `npm test` → PASS (717 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary
+403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (e) widgets + localStorage stores
+Picked (e) as the least-recent primary (last a primary on 2026-12-23 #2; recent primaries
+were (f) 12-28 #1, (d) 12-27, (a) 12-25 #2, (b) 12-25). Traced every SCOPE error path
+(empty/first-run, extreme/NaN/negative/0/huge inputs, double-submit, rapid toggling,
+cancelled/mid-flight drags, corrupt/hand-edited localStorage, unit edges kg↔lb / ml↔oz,
+timezone/week-rollover, out-of-range selections, DB↔UI desync, unguarded division) through:
+
+- **localStorage store infrastructure** — `localStore.ts` `createLocalStore`
+  (top-level shape guard + optional per-entry `sanitize` + stable snapshot cache);
+  `createWidgetStore.ts` / `useWidgets.ts` (unknown-id drop + de-dupe so corrupt storage
+  can't make duplicate React keys; reorder bounds-checked; v2 migration one-shot);
+  `competitionLogs.ts` (`sanitizePosingEntries`/`sanitizeSleepEntries` clamp+drop,
+  `validCondition`/`validSupplementDay`, string-list filters); `cardioStore.ts`
+  (`clampCardioMinutes` [1,180] + `sanitizeEntries` legacy-id migration + persist-on-repair);
+  `utils/water.ts` (`clampWaterMl` [0,5000], `clampWaterTargetMl` [1000,5000], `nextWaterMl`
+  non-destructive glass delta); `utils/cardio.ts` (`cardioMinutesOn`/`nextCardioLog` per-entry
+  cap + non-destructive day collapse); `utils/refeed.ts` (finite/≥0 boost, exact-sum split,
+  non-mutating); `utils/mealAdherenceStreak.ts` + `utils/mealCompletions.ts`
+  (`countLoggedMeals`/`…InRange`/`…InClosedRange` orphan-index filtering).
+- **Dashboard widgets** — Water, Cardio, Posing, Sleep, Supplement, Condition (write+load
+  seams clamp/validate, today-key dedupe), DailyWeighIn (`parseDailyWeightLog` 30–300 kg
+  entry filter + write clamp), QuickStats/PrepPace/PeakWeek/PrepGuidance/WeeklyScorecard/
+  TodaysMacros/TodaysMeals/NextMeal/TodaysSession/RecentCheckins/CheckinFeedback/
+  TrainingVolume/MuscleCoverage/WeeklyVolume/SessionsWeek — every `/` denominator is
+  `> 0`-guarded, every `meals[meal_index]` access is `?? 0`, every date uses `localDateStr`.
+- **Drag/reorder** — `WidgetZone`/`TabWidgetZone` keep each widget's REAL stored index
+  while skipping hidden/not-ready ids, bounds-check `reorder(from,to)`, clear long-press
+  timers on unmount, and treat a drop on self / empty space as a cancel (no reorder).
+- **Tab widgets** — `tabWidgets.ts` stores, `TabWidgetControls` add/remove, Training-tab
+  countdown/phase/sessions/calorie-burn/volume nodes and Nutrition(Diet)-tab
+  todays-intake/water/cardio/refeed/adherence-streak/week/meal-schedule nodes.
+- **AddWidgets catalog** (mounts every widget as a live preview — covered by the
+  `dashboardWidgets` empty-data smoke test), **registry** (all 22 ids mapped, competitionOnly
+  flags correct), and the remaining localStorage sites (`useSidebar`, `Education` posing-streak
+  + milestone checkboxes, `GroceryList` checked-set) — all wrapped in try/catch + `Array.isArray`.
+
+### Cross-checks
+- `TodaysMacrosWidget.mealsEaten = todayDone.length` (raw count, not `countLoggedMeals`)
+  is NOT a defect: `clearOrphanedMealCompletions` purges `date >= today`, so TODAY never
+  holds persistent orphan indices, and the Diet page's own `mealsEaten` uses the same raw
+  count for today — the two surfaces agree. Routing it through `countLoggedMeals` would be a
+  no-op on correct code.
+- `CheckinFeedbackWidget` calls `latestCheckin.adjustments.notes.map(...)` WITHOUT optional
+  chaining, but `adjustments` is normalized at the single IPC read seam
+  (`parseAdjustments` → `notes` is always a string[] even for a `'{}'` / non-JSON cell),
+  so no corrupt/legacy `weekly_checkins.adjustments` cell can crash it.
+- Water/cardio cross-surface keys (`water_ml_<date>`, `water_target_ml`, `cardio_log`) stay
+  consistent between the Dashboard widgets and the Diet steppers via the shared clamp/
+  non-destructive-delta helpers and `cardioStore.reloadFromStorage`.
+
+### STEP 3 — Fix
+None — no real, reachable bug found in area (e). Did not fabricate a fix or "fix" correct
+code (per the mission).
+
+### STEP 4 — Verification (baseline, unchanged)
+- `npx tsc --noEmit` → PASS · `npm test` → PASS (717) · `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-28 ([FIX] — area (f) shows/competition + date/week logic: `getNextCheckinDate` (interval mode) returned an **Invalid Date** when `checkin_interval_days` was a corrupt/hand-edited non-numeric cell. `readCheckinSettings` reads it via `parseInt(get('checkin_interval_days','7'),10)`, which yields **NaN** for a non-numeric string; in the interval branch `last.getDate() + NaN` makes `next` an Invalid Date. The `checkin:nextAllowed` IPC then does `return nextAllowed.toISOString()` → throws `RangeError: Invalid time value`, rejecting the IPC and breaking the Check-In page's next-allowed fetch (and the EARLY_CHECKIN lock in `checkin:submit` silently vanishes, since `new Date() < Invalid` is always false). This is the SAME corrupt-`checkin_interval_days` seam a prior run already hardened in the sibling `countMissedBetween` (there a 0/non-finite interval → "no missed slots"); the symmetric gap in `getNextCheckinDate` was the one unguarded surface. Fixed at the seam: a non-finite/≤0 interval now falls back to the app-wide 7-day default so a valid lock date is always returned; a finite positive interval is unchanged.)
 
 ### STEP 0 — Requested changes
