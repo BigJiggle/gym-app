@@ -1,5 +1,66 @@
 # Change Agent Report
 
+## Run: 2026-12-28 ([FIX] — area (f) shows/competition + date/week logic: `getNextCheckinDate` (interval mode) returned an **Invalid Date** when `checkin_interval_days` was a corrupt/hand-edited non-numeric cell. `readCheckinSettings` reads it via `parseInt(get('checkin_interval_days','7'),10)`, which yields **NaN** for a non-numeric string; in the interval branch `last.getDate() + NaN` makes `next` an Invalid Date. The `checkin:nextAllowed` IPC then does `return nextAllowed.toISOString()` → throws `RangeError: Invalid time value`, rejecting the IPC and breaking the Check-In page's next-allowed fetch (and the EARLY_CHECKIN lock in `checkin:submit` silently vanishes, since `new Date() < Invalid` is always false). This is the SAME corrupt-`checkin_interval_days` seam a prior run already hardened in the sibling `countMissedBetween` (there a 0/non-finite interval → "no missed slots"); the symmetric gap in `getNextCheckinDate` was the one unguarded surface. Fixed at the seam: a non-finite/≤0 interval now falls back to the app-wide 7-day default so a valid lock date is always returned; a finite positive interval is unchanged.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the
+queue). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean, exit 0)
+- `npm test` → PASS (714 tests, 126 files) before the fix
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Area audited: (f) shows/competition + date/week logic
+Picked (f) as the least-recent PRIMARY (recent primaries: (d) 12-27, (a) 12-25 #2,
+(b) 12-25, (c) 12-24, (e) 12-23 #2; (f) was last a primary on 12-21 #2). Traced every
+SCOPE date/week error path through: `utils/dates.ts` (`getShowCountdown` noon-vs-midnight
+DST buffer, `addDays`/`weekStartMonday` calendar-day arithmetic, `isPast` vs clamped
+`totalDays 0`), `utils/carbLoad.ts` (non-finite/≤0 → null), `data/competitionPrep.ts`
+(`getWeekGuidance` 0→17+ bands; `buildPrepTimeline` current-week surfacing past the
+24-week cap, boundary checked for currentWeek 22–25), `electron/services/showDates.ts`
+(`weeksUntilShow` / `localToday`), `electron/ipc/showHandlers.ts` (`syncPrimaryToNearest`,
+`persistProfileShowDate`/`persistProfileDivision` malformed-date reject, add/update/
+delete/cancel diet regen only on a real primary-date move, `setPrimaryShow` past-guard),
+`electron/ipc/planHandlers.ts` `plan:startupRefresh` (local-date show sync, weeks-out
+change matrix, off-season transition), `electron/ipc/checkinHandlers.ts` (week_number ==
+date-order invariant, same-day dupe guards, renumber-on-date-edit), and both
+`checkinSchedule.ts` copies. Cross-checked every renderer consumer of the countdown
+(NavSidebar, QuickStats/PeakWeek/PrepPace/PrepGuidance widgets, Education timeline +
+multi-show bridges, Training-tab countdown, Progress/CheckIn projections) — all route the
+DISPLAYED weeks-out through the canonical floor-based `getShowCountdown().weeks`, so no
+cross-surface desync remains. Swept for the classic timezone bugs (`toISOString().slice`
+for a local date — none; `Date.now()`-based weeks labels — all use `getShowCountdown`
+for the label and keep the fractional value for projection only).
+
+### STEP 3 — Bug found + fix
+**One real, reachable crash** in the check-in schedule seam (details in the run header).
+`electron/services/checkinSchedule.ts:38-52` — `getNextCheckinDate` interval branch now
+coerces a non-finite/≤0 `intervalDays` to the 7-day default before `setDate`, so the
+returned Date is always valid and `checkin:nextAllowed`'s `.toISOString()` can never
+throw. Reproduced empirically: `getNextCheckinDate('2026-12-01','interval',1,false,NaN)`
+previously returned an Invalid Date (`getTime()` NaN) and `.toISOString()` threw
+`RangeError: Invalid time value`. In SCOPE as corrupt/hand-edited DB + NaN propagation +
+missing error handling, and consistent with the established repo bar (the prior
+`countMissedBetween` guard for the same corrupt cell).
+
+### Tests added
+`tests/unit/checkinSchedule.test.ts` — new `getNextCheckinDate — corrupt interval guard`
+block (3 tests): a NaN interval returns a VALID date whose `.toISOString()` does not
+throw (falls back to +7 days); 0/negative intervals likewise return a valid date; a valid
+positive interval (10) is unchanged. The NaN test FAILS on pre-fix code (confirmed via
+`git stash` of the fix: 1 failed) and PASSES with the fix.
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (clean, exit 0)
+- `npm test` → PASS (717 tests, 126 files — 714 prior + 3 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-27 (NO BUG FOUND — area (d) onboarding + Settings + reset + data lifecycle deep-audited end-to-end; cross-checked (f) show/date logic, the (c) adaptive-nutrition engine core, and swept every localStorage JSON.parse site app-wide. Every reachable SCOPE error path is already defended at the correct seam by prior runs; rotated off 12-25 #2's (a) and 12-25's (b).)
 
 ### STEP 0 — Requested changes

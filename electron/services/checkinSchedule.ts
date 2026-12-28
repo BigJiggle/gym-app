@@ -36,8 +36,21 @@ export function getNextCheckinDate(
   let next: Date
 
   if (scheduleType === 'interval') {
+    // A corrupt / hand-edited `checkin_interval_days` cell can arrive here as a
+    // non-finite value: readCheckinSettings does `parseInt(get(...), 10)`, which
+    // yields NaN for a non-numeric string. `last.getDate() + NaN` makes `next` an
+    // Invalid Date, and the `checkin:nextAllowed` IPC then calls
+    // `nextAllowed.toISOString()` on it → throws `RangeError: Invalid time value`,
+    // rejecting the IPC and breaking the Check-In page's next-allowed fetch (and the
+    // interval lock in checkin:submit silently vanishes, since `new Date() < Invalid`
+    // is always false). This is the same corrupt-`checkin_interval_days` seam
+    // countMissedBetween already guards (there a 0/non-finite interval → "no missed
+    // slots"); here an unusable interval falls back to the app-wide 7-day default so
+    // a valid lock date is always returned instead of a crash. A finite positive
+    // interval is unchanged.
+    const safeInterval = Number.isFinite(intervalDays) && intervalDays > 0 ? intervalDays : 7
     next = new Date(last)
-    next.setDate(last.getDate() + intervalDays)
+    next.setDate(last.getDate() + safeInterval)
   } else if (!biweekly) {
     // Find the most recent occurrence of checkinDay at or before lastDate (walk back).
     // Adding 7 to that anchor gives the correct next weekly slot — regardless of

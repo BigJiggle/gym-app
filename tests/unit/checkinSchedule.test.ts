@@ -362,3 +362,39 @@ describe('computeMissedSlots — degenerate interval guard', () => {
     expect(computeMissedSlots(h, 'interval', 1, NaN)).toEqual([])
   })
 })
+
+describe('getNextCheckinDate — corrupt interval guard', () => {
+  // readCheckinSettings reads `checkin_interval_days` via `parseInt(get(...), 10)`,
+  // which yields NaN for a corrupt / hand-edited non-numeric cell. In interval mode
+  // `last.getDate() + NaN` used to make the returned Date Invalid; the
+  // `checkin:nextAllowed` IPC then calls `.toISOString()` on it and throws
+  // `RangeError: Invalid time value`, rejecting the IPC and breaking the Check-In
+  // page's next-allowed fetch. The function must always return a valid Date.
+  it('returns a VALID date (not Invalid) for a NaN interval, so toISOString() cannot throw', () => {
+    const next = getNextCheckinDate('2026-12-01', 'interval', 1, false, NaN)
+    expect(Number.isFinite(next.getTime())).toBe(true)
+    // The real checkin:nextAllowed handler calls this — it must not throw.
+    expect(() => next.toISOString()).not.toThrow()
+    // Falls back to the app-wide 7-day default: 2026-12-01 + 7 days, local midnight.
+    const expected = new Date('2026-12-01T12:00:00')
+    expected.setDate(expected.getDate() + 7)
+    expected.setHours(0, 0, 0, 0)
+    expect(next.getTime()).toBe(expected.getTime())
+  })
+
+  it('returns a VALID date for a 0 / negative interval too', () => {
+    for (const bad of [0, -3]) {
+      const next = getNextCheckinDate('2026-12-01', 'interval', 1, false, bad)
+      expect(Number.isFinite(next.getTime())).toBe(true)
+      expect(() => next.toISOString()).not.toThrow()
+    }
+  })
+
+  it('leaves a valid positive interval unchanged', () => {
+    const next = getNextCheckinDate('2026-12-01', 'interval', 1, false, 10)
+    const expected = new Date('2026-12-01T12:00:00')
+    expected.setDate(expected.getDate() + 10)
+    expected.setHours(0, 0, 0, 0)
+    expect(next.getTime()).toBe(expected.getTime())
+  })
+})
