@@ -1,5 +1,86 @@
 # Change Agent Report
 
+## Run: 2026-12-29 (NO BUG FOUND — area (c) check-in + Progress + adaptive nutrition deep-audited end-to-end. Every reachable SCOPE error path — extreme/NaN/negative/0/huge weigh-ins, corrupt adjustments/meals/calorie-target cells, same-day duplicate/double-submit, retroactive & date-edit renumbering, unit edges, timezone/week-rollover, unguarded division, orphaned meal indices, DB↔UI desync — is already defended at the correct seam by prior runs. Confirmed with an adversarial probe over `calculateAdjustments`/`weightTrendPct` (all goals × extreme weights × out-of-range ratings → never throws, never emits non-finite calorie delta). Rotated off 12-28 #2's (e), 12-28 #1's (f), 12-27's (d), 12-25 #2's (a), 12-25's (b); (c) was last a primary on 2026-12-24.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the
+queue). Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean, exit 0)
+- `npm test` → PASS (717 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary
+403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (c) check-in + Progress + adaptive nutrition
+Picked (c) as the least-recent primary (last a primary on 2026-12-24; recent primaries
+were (e) 12-28 #2, (f) 12-28 #1/#2, (d) 12-27, (a) 12-25 #2, (b) 12-25). Traced every
+SCOPE error path through:
+
+- **checkinEngine.ts** — `parseAdjustments` (single read seam normalizes a '{}' / non-JSON /
+  legacy `adjustments` cell so `.notes.map` / `.calories_delta` never crash); `clampCheckinWeightKg`
+  (30–300 kg write-seam clamp, null on non-finite/≤0); `weeksBetweenDates` (noon-anchored, null
+  on bad/non-positive span); `weightTrend` + `weightTrendPct` (0/non-finite bodyweight → 0/null;
+  Theil–Sen median skips non-positive x-gaps so same-day duplicates can't divide by zero →
+  Infinity); `calculateAdjustments` (cut/recomp calorie branches, recovery note retraction,
+  stress/adherence notes, "good week" fallback).
+- **checkinHandlers.ts** — `checkin:submit` (weight clamp + reject, same-day DUPLICATE guard,
+  EARLY_CHECKIN interval lock, adaptive diet recalc: `Number(target)||0` + MIN_CALORIE floor,
+  `clampWeightKg` macro weight, `normalizeMeals` before per-meal scale, floored ratio divisor,
+  latest-plan UPDATE); `checkin:submitMissed` (date-format validate, dupe guard, chronological
+  week_number + shift renumber, date-scoped previous/trend window); `checkin:update` (date-format
+  + clash guard, weight clamp, effective-date previous/trend selection, NOT-NULL date drop,
+  NaN→null field coercion, (date,id) renumber on date change); `nextAllowed`/`history`/`latest`
+  (all route `adjustments` through `parseAdjustments`).
+- **checkinSchedule.ts** (both electron + src copies, functionally identical) — `getNextCheckinDate`
+  (interval NaN→7 fallback [12-28 fix], day-mode walk-back anchor +7 with `guard<7` loop cap,
+  biweekly 14-day-min); `countMissedBetween` (interval ≤0/non-finite → 0 missed, no infinite
+  loop); `addMissedFrom` (`guard<7` day-of-week realign cap); `effectiveInterval`;
+  `computeMissedSlots` (per-period cadence, late≠missed, post-last-to-today gap).
+- **Progress/index.tsx** — all stat tiles (Starting/Current/Change/Weeks Tracked), `trendStatus`
+  (cut/bulk badge, `/currentWeightKg` divisor is a clamped weigh-in), weight-trend + show
+  projection (`weeksToShow>0` guards, `parseTargetWeightKg` NaN→null, `getShowCountdown`-gated
+  `showActive`), Measurement Changes (`weeksBetween>=1` rate guard, both-endpoints filter), Body
+  Composition (YMCA BF clamped [3,60], oldest-with-waist baseline), 8-wk Diet Consistency
+  (`computeDietConsistencyStreak` ignores in-progress week, `countLoggedMealsInClosedRange`
+  orphan filter), Wellness Trends, Measurement History table, Photos (then/now by taken_at).
+- **CheckIn/index.tsx** — open/locked/success/missed-slot/edit forms; `toKg`/`toCm` reject
+  ≤0/NaN; submit `loading`-disabled + EARLY/DUPLICATE error mapping; locked-screen timer math;
+  edit path DUPLICATE handling + store refresh (no desync); auto-fill training/diet adherence
+  (`Math.max(1,…)` divisor, `countLoggedMealsInRange` orphan filter, `min(100,…)` cap); bodyweight
+  prefill re-sync guarded by `weightEdited`.
+- **Supporting utils** — `weeklyRate.ts` (≥1-week span floor, <2 finite entries → null),
+  `weeksTracked.ts` (min/max span, non-finite skip), `targetWeight.ts` (finite & >0 or null),
+  `dietConsistencyStreak.ts`; **charts** `WeightChart`/`MeasurementsChart` (seeded projection,
+  ≥2-point availability, `connectNulls` handling); **planStore** `submitCheckin` (prepends new
+  row so success-screen projection uses the real newest), `recalculateMacros`;
+  **progressHandlers.ts**, **mealCompletionHandlers.ts** (`clearOrphanedMealCompletions`,
+  INSERT OR REPLACE, scoped DELETE).
+
+### Cross-checks
+- Settings UI constrains `checkin_day` to 0–6 and `checkin_interval_days` to {1,3,7,14}; the
+  engine's NaN/out-of-range guards on those are therefore defensive (hand-edited-DB only), not
+  a UI-reachable defect.
+- `progress:entries` (ORDER BY week_number ASC) and `checkinHistory` (ORDER BY check_in_date
+  DESC) agree on "latest" because every write path keeps week_number == chronological date
+  rank (submit/submitMissed/update all renumber), so the Current-Weight tile and the
+  trend/projection read the same newest weigh-in — no DB↔UI desync.
+- Adaptive diet recalc in `checkin:submit` and `plan:recalculateMacros` use identical
+  `Number(target)||0` + MIN_CALORIE_TARGET(1200) floors and `normalizeMeals` seams, so a
+  corrupt `calories_target`/`meals` cell self-heals rather than NaN-poisoning the stored plan.
+
+### STEP 3 — Fix
+None — no real, reachable bug found in area (c). Did not fabricate a fix or "fix" correct
+code (per the mission).
+
+### STEP 4 — Verification (baseline, unchanged)
+- `npx tsc --noEmit` → PASS · `npm test` → PASS (717) · `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-28 #2 (NO BUG FOUND — area (e) widgets (dashboard + Training/Nutrition tabs) + localStorage stores deep-audited end-to-end. Every reachable SCOPE error path — corrupt/hand-edited localStorage, extreme/NaN/negative inputs, double-submit/rapid-toggle, cancelled drags, unit edges, unguarded division, orphaned meal indices, DB↔UI desync — is already defended at the correct seam by prior runs. Rotated off 12-28 #1's (f), 12-27's (d), 12-25 #2's (a), 12-25's (b); (e) was last a primary on 12-23 #2.)
 
 ### STEP 0 — Requested changes
