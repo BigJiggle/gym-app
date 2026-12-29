@@ -1,5 +1,82 @@
 # Change Agent Report
 
+## Run: 2026-12-29 #2 (NO BUG FOUND — area (b) training engine + workout/session flows deep-audited end-to-end. Every reachable SCOPE error path — empty/corrupt `exercises` cell, extreme/negative/NaN/huge sets·reps·weight, phantom reps-0 sets, double-submit/rapid-toggle, cancelled/abandoned workouts, timezone/week-rollover, unit kg↔lb edges, unguarded division, phase-boundary/show-change plan regen, FK session_id nulling, DB↔UI desync — is already defended at the correct seam by prior runs. Confirmed with an adversarial generator probe: every split × freq(2–6) × equipment × exercises_per_session(1–12) × sets_per_exercise(1–5) combo yields non-empty sessions, no within-session duplicate exercise, and finite positive set counts. Rotated off this-morning's (c); (b) was last a primary on 2026-12-25.)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the queue).
+Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean, exit 0)
+- `npm test` → PASS (717 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary
+403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (b) training engine + workout/session flows
+Picked (b) as the least-recent primary (last a primary 2026-12-25; this morning's run was (c)).
+Traced every SCOPE error path through:
+
+- **trainingEngine.ts** — `normalizeExercises` (parse-safe, drops null/non-object entries,
+  guarantees string `name`); `computeWeeksTotal`/`clampWeeksTotal` (untrusted/AI weeks_total →
+  [1,16] or sane fallback); `generateTrainingPlan` input guards (`training_frequency` NaN/out-of-range
+  → clamp 2–6/default 4; `exercises_per_session`/`sets_per_exercise`/`max_sets_per_exercise`
+  non-finite/≤0 → undefined so builders apply defaults, never an empty/0-set exercise); `getSets`
+  deload floor + userMax cap; all six split builders (`buildPPLSessions`, `buildUpperLowerSessions`,
+  `buildArnoldSplit` + `rotateOne`, `buildBroSplit`, `buildFullBodySplit`) — verified via the probe
+  above to never emit an empty session or a within-session duplicate at any extreme.
+- **workoutHandlers.ts** — `sanitizeReps`/`sanitizeWeightKg` write-seam clamps [0,9999] on every
+  entry point (logSet / updateSet / saveSetsBatch), null passthrough for cleared columns, undefined→NULL
+  coercion; `workout:start` local-date (not UTC `date('now')`); `workout:history`/`active`/`sessionSummary`
+  user-scoped + `parseLog`; `cancelWorkout`/`deleteSet` scoped deletes.
+- **planHandlers.ts** — `plan:generateTraining` (Claude + rule-based: validates `exercises.length>0`,
+  `clampWeeksTotal`, FK session_id nulled before training_sessions delete); `plan:getTraining` read seam
+  (`clampWeeksTotal` + `normalizeExercises`); `plan:updateSession` EMPTY_SESSION write guard;
+  `plan:startupRefresh` phase-boundary/show-change regen (every delete path nulls `workout_logs.session_id`
+  first — `foreign_keys=ON`, FK has no CASCADE/SET NULL, so this is required and is done consistently at
+  all 7 regen/cancel sites across planHandlers + showHandlers).
+- **Renderer flows** — `WorkoutSession` (positional ExerciseState so same-named exercises stay distinct;
+  `buildInitialStates` via `clampSetCount`/`parseRepMidpoint`; rest-timer effect keyed on the boolean so the
+  interval isn't thrashed each tick; functional updaters; display→kg conversion on save; abandon = cancel/no
+  history); `WorkoutLogEditor` (display↔kg round-trip, blur auto-save of logged sets only, pending-set log
+  via clamped IPC); `SessionEditor` (Sets `clampSetCount` on change, EMPTY-session Save disabled);
+  `WorkoutStats` (`computePRs`/`computeExerciseProgression`/`computeTrackableExercises` all use the
+  falsy-reps guard; distinct-date eligibility; adherence `planned>0`/`Math.max(1,…)` divisor guards; 6-week
+  tonnage; calendar date keys); `Training/index` (muscle-set week bounds noon-anchored; `lastPerfBySession`
+  newest-first `.find`; `exercisePRs`/`exerciseTrend`; auto-resume & auto-expand).
+- **Training utils** — `exerciseTrend`, `topSetByExercise`, `prevSessionLog` (null session_id → no false
+  same-session match after regen), `weeklySessionProgress`, `trainingStreak` (in-progress week never
+  breaks the streak), `trainingBurn` (`MAX_SESSION_MINUTES` cap + non-finite/≤0 skips + shared bodyweight
+  source), `clampSetCount`, `parseRepMidpoint` (numeric/absent/dashed inputs → finite), `detectNewPRs`.
+- **Widgets** — `TrainingVolumeWidget` (empty-week early return guards the net-kcal divisor),
+  `TodaysSessionWidget`, `SessionsWeekWidget` (scheduled-days divisor guarded).
+- **DB schema** — `training_plans`/`training_sessions` (CASCADE) and `workout_logs`/`exercise_logs`;
+  confirmed the `session_id` FK (no CASCADE) is always pre-nulled on delete.
+
+### Cross-checks
+- Many strength surfaces assume `workoutHistory` is newest-first; confirmed `workout:history` orders
+  `id DESC` and `planStore.loadWorkoutHistory` stores it verbatim (no re-sort/reverse) — so "last
+  performance", PRs, and trend all read the true most-recent session.
+- `weeksUntilShow` uses local midnight (matches the UI countdown) so the generated plan's phase never
+  desyncs from the weeks-out the athlete sees.
+- The only edges observed are benign and non-crashing: a hand-edited/corrupt `exercises` cell that
+  `normalizeExercises` reduces to `[]` renders a dead-but-stable session (Complete disabled, NaN%
+  width is ignored by CSS), and a plan regen while a workout is left in-progress leaves an orphaned
+  (unresumable but harmless, history-excluded) in-progress row. Neither is a reachable user-facing
+  defect worth a change this run.
+
+### STEP 3 — Fix
+None — no real, reachable bug found in area (b). Did not fabricate a fix or "fix" correct code
+(per the mission). An adversarial generator probe was run during the audit and then removed (no
+test-suite change), since it reproduced no defect.
+
+### STEP 4 — Verification (baseline, unchanged)
+- `npx tsc --noEmit` → PASS · `npm test` → PASS (717) · `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-29 (NO BUG FOUND — area (c) check-in + Progress + adaptive nutrition deep-audited end-to-end. Every reachable SCOPE error path — extreme/NaN/negative/0/huge weigh-ins, corrupt adjustments/meals/calorie-target cells, same-day duplicate/double-submit, retroactive & date-edit renumbering, unit edges, timezone/week-rollover, unguarded division, orphaned meal indices, DB↔UI desync — is already defended at the correct seam by prior runs. Confirmed with an adversarial probe over `calculateAdjustments`/`weightTrendPct` (all goals × extreme weights × out-of-range ratings → never throws, never emits non-finite calorie delta). Rotated off 12-28 #2's (e), 12-28 #1's (f), 12-27's (d), 12-25 #2's (a), 12-25's (b); (c) was last a primary on 2026-12-24.)
 
 ### STEP 0 — Requested changes
