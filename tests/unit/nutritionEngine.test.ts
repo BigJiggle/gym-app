@@ -605,5 +605,45 @@ describe('nutritionEngine — meal prep style affects food selection', () => {
         }
       }
     })
+
+    it('never emits negative or non-finite per-meal protein/fat for corrupt macro targets', () => {
+      // buildMealsPublic is reached by plan:applyAIRequest's regenerateDiet path, which
+      // passes the stored diet_plans.protein_g / fat_g RAW (no sanitizeMacroGrams) and
+      // then SUMS + persists the per-meal results. Before the fix, the per-meal CARB was
+      // floored at 0 but the per-meal PROTEIN and FAT were not: a negative stored macro
+      // (legacy / hand-edited row) produced negative per-meal protein/fat — persisting a
+      // negative top-level macro ("-Xg" goal, negative adherence %) — and a NaN macro
+      // produced NaN per-meal values, which node-sqlite3-wasm binds as NULL, failing the
+      // NOT NULL constraint and throwing the whole AI request.
+      const badMacros = [NaN, Infinity, -Infinity, -100, -1, null, undefined, 'x'] as unknown[]
+      for (const bad of badMacros) {
+        // bad PROTEIN target
+        const mp = buildMealsPublic(2400, bad as number, 200, 72, clampMealCount(4), 'omnivore')
+        // bad FAT target
+        const mf = buildMealsPublic(2400, 180, 200, bad as number, clampMealCount(4), 'omnivore')
+        for (const meals of [mp, mf]) {
+          for (const m of meals) {
+            expect(Number.isFinite(m.protein_g), `protein finite for macro=${String(bad)} (${m.protein_g})`).toBe(true)
+            expect(m.protein_g, `protein ≥0 for macro=${String(bad)} (${m.protein_g})`).toBeGreaterThanOrEqual(0)
+            expect(Number.isFinite(m.fat_g), `fat finite for macro=${String(bad)} (${m.fat_g})`).toBe(true)
+            expect(m.fat_g, `fat ≥0 for macro=${String(bad)} (${m.fat_g})`).toBeGreaterThanOrEqual(0)
+            expect(m.carbs_g, `carbs ≥0 for macro=${String(bad)} (${m.carbs_g})`).toBeGreaterThanOrEqual(0)
+          }
+          // The summed top-level macros the regen path would persist stay finite and ≥0.
+          const sumP = meals.reduce((s, m) => s + m.protein_g, 0)
+          const sumF = meals.reduce((s, m) => s + m.fat_g, 0)
+          expect(Number.isFinite(sumP) && sumP >= 0, `summed protein ok for macro=${String(bad)} (${sumP})`).toBe(true)
+          expect(Number.isFinite(sumF) && sumF >= 0, `summed fat ok for macro=${String(bad)} (${sumF})`).toBe(true)
+        }
+      }
+    })
+
+    it('leaves a valid macro target untouched (clamp is a no-op)', () => {
+      const meals = buildMealsPublic(2400, 180, 200, 72, clampMealCount(4), 'omnivore')
+      for (const m of meals) {
+        expect(m.protein_g).toBeGreaterThan(0)
+        expect(m.fat_g).toBeGreaterThan(0)
+      }
+    })
   })
 })

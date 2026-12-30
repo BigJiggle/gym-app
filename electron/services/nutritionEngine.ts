@@ -357,6 +357,23 @@ function buildMeals(
   // came back as 0) would make the per-meal macro ratios below (protein_g*4)/totalCal
   // === Infinity and blow NaN into every meal. Floor it exactly like the plan builder.
   totalCal = Math.max(MIN_CALORIE_TARGET, Number.isFinite(totalCal) ? totalCal : 0)
+  // Coerce the protein/fat macro targets to finite, non-negative values at the same
+  // seam. They drive proteinCalRatio/fatCalRatio below, and unlike the per-meal CARB
+  // (which is floored with Math.max(0, …)) the per-meal PROTEIN and FAT were derived
+  // straight from these ratios with no guard. A negative macro therefore produced
+  // NEGATIVE per-meal protein/fat, and a non-finite one (NaN) produced NaN per-meal
+  // macros. This is reachable: plan:applyAIRequest's regenerateDiet path passes the
+  // stored diet_plans.protein_g / fat_g RAW to buildMealsPublic (no sanitizeMacroGrams,
+  // unlike plan:refineDietWithPrompt) and then SUMS + persists the per-meal results — so
+  // a legacy / pre-sanitize / hand-edited row with a negative macro persists a negative
+  // top-level protein_g/fat_g (the Diet page shows a "-Xg" goal and its adherence % goes
+  // negative), and a NaN macro makes every per-meal value NaN, which node-sqlite3-wasm
+  // binds as NULL — failing the NOT NULL column constraint and throwing the whole AI
+  // request. Floor exactly like totalCal; a no-op for any already-valid (finite, ≥0)
+  // macro, so no legitimate plan changes. (carbs_g is unused here — the per-meal carb is
+  // derived from the calorie remainder — so only the two ratio inputs need the guard.)
+  protein_g = Math.max(0, Number.isFinite(protein_g) ? protein_g : 0)
+  fat_g = Math.max(0, Number.isFinite(fat_g) ? fat_g : 0)
   // Merge specific food ID exclusions with aliases derived from restriction labels
   const restrictionAliases = restrictionsToAliasKeys(dietary_restrictions ?? [])
   const allExclusions = [...(food_exclusions ?? []), ...restrictionAliases]

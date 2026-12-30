@@ -1,5 +1,61 @@
 # Change Agent Report
 
+## Run: 2026-12-30 (BUG FOUND + FIXED — area (a) nutrition engine + Diet flows. `buildMeals` floored the per-meal CARB at 0 but left per-meal PROTEIN and FAT unguarded, so a negative macro target produced NEGATIVE per-meal protein/fat and a non-finite (NaN) one produced NaN per-meal macros. Reachable via `plan:applyAIRequest`'s `regenerateDiet` path, which passes stored `diet_plans.protein_g/fat_g` RAW to `buildMealsPublic` (no `sanitizeMacroGrams`, unlike `refineDietWithPrompt`) then SUMS + persists the result — a legacy/hand-edited negative macro persisted a negative top-level goal, a NaN macro bound as NULL and threw the whole AI request. Rotated to (a), least-recent primary (last 2026-12-25 #2).)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the queue).
+Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean, exit 0)
+- `npm test` → PASS (717 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary
+403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (a) nutrition engine + Diet flows
+Traced the engine (`generateNutritionPlan`, `buildMeals`/`buildMealsPublic`, `getMealTemplates`,
+`calcPortionStr`, `previewGoalCalories`, the sanitize/clamp seams) and the Diet renderer flows
+(refeed day, water/cardio localStorage, swap/reorder drag handlers, grocery list, weekly view,
+recipe steps). An adversarial probe over `generateNutritionPlan` across extreme
+weight/height/age/mealCount/snackCount/weeksOut combos stayed finite and ≥0 — the clamped-weight
+path can never go negative (protein = round(w·2.3) ≥ 69, fat = round(w·0.9) ≥ 27). The defect
+only surfaces through the PUBLIC seam `buildMealsPublic` when the macro grams themselves are
+corrupt (negative / NaN), which is exactly what the AI-regen path can feed it.
+
+### STEP 3 — Fix
+`electron/services/nutritionEngine.ts` — in `buildMeals`, after the existing `totalCal` floor,
+coerce the two ratio-driving macros to finite, non-negative values:
+```
+protein_g = Math.max(0, Number.isFinite(protein_g) ? protein_g : 0)
+fat_g     = Math.max(0, Number.isFinite(fat_g) ? fat_g : 0)
+```
+(`carbs_g` is unused in `buildMeals` — the per-meal carb is the calorie remainder — so only the
+two ratio inputs need the guard.) Identity for any already-valid (finite, ≥0) macro, so no
+legitimate plan changes; the per-meal CARB was already floored this way, so this just makes
+protein/fat consistent with it. This one seam fixes BOTH symptoms: per-meal protein/fat are now
+≥0 and finite, so the summed top-level macros the regen path persists are ≥0 and finite too
+(no negative goal, no NaN→NULL NOT-NULL crash).
+
+**Reproduction (pre-fix, via `buildMealsPublic`):**
+- `protein_g = NaN` → every per-meal `protein_g` = NaN → persisted total NaN → DB write throws.
+- `protein_g = -100, fat_g = -30` → per-meal `{p:-25, f:-7}` → persisted total `{p:-100, f:-28}`.
+
+**Tests added** (`tests/unit/nutritionEngine.test.ts`, +2):
+- "never emits negative or non-finite per-meal protein/fat for corrupt macro targets" — asserts
+  per-meal + summed protein/fat stay finite and ≥0 across `[NaN, ±Infinity, -100, -1, null,
+  undefined, 'x']` for both the protein and fat inputs (would FAIL pre-fix on the negative/NaN cases).
+- "leaves a valid macro target untouched (clamp is a no-op)".
+
+### STEP 4 — Verification (all PASS)
+- `npx tsc --noEmit` → PASS (exit 0)
+- `npm test` → PASS (719 tests, 126 files — was 717, +2 new)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-29 #2 (NO BUG FOUND — area (b) training engine + workout/session flows deep-audited end-to-end. Every reachable SCOPE error path — empty/corrupt `exercises` cell, extreme/negative/NaN/huge sets·reps·weight, phantom reps-0 sets, double-submit/rapid-toggle, cancelled/abandoned workouts, timezone/week-rollover, unit kg↔lb edges, unguarded division, phase-boundary/show-change plan regen, FK session_id nulling, DB↔UI desync — is already defended at the correct seam by prior runs. Confirmed with an adversarial generator probe: every split × freq(2–6) × equipment × exercises_per_session(1–12) × sets_per_exercise(1–5) combo yields non-empty sessions, no within-session duplicate exercise, and finite positive set counts. Rotated off this-morning's (c); (b) was last a primary on 2026-12-25.)
 
 ### STEP 0 — Requested changes
