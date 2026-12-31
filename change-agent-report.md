@@ -1,5 +1,72 @@
 # Change Agent Report
 
+## Run: 2026-12-31 (NO BUG FOUND — area (d) onboarding + Settings + reset + data lifecycle deep-audited end-to-end. Every reachable SCOPE error path is already defended at the correct seam by prior runs: the `user:update` write seam clamps age/height/weight/training_frequency/exercises_per_session/sets_per_exercise/meal_count/snack_count/body_fat_pct and drops non-finite values (never NULLing a required column); `safeJsonArray` degrades corrupt user TEXT cells to `[]` so startup can't brick; `sanitizeUserCreate` drops an orphaned division (no backing show_date); `syncPrimaryToNearest`/`persistProfileShowDate`/`persistProfileDivision` keep the derived `users.show_date`/`division` in lock-step with the `shows` table on every add/update/delete/cancel/setPrimary; `resetLocalData`/`mergeWeighIns` validate each preserved weigh-in (canonical YYYY-MM-DD + finite positive kg) and `resetAllData` hard-reloads so no singleton store resurrects deleted data; the migration runner isolates a failed migration (never wipes data) and `namedParams` coerces undefined→null. Confirmed every onboarding input is bounded (sliders/steppers/date-min) so no extreme value reaches the create path's unclamped training fields, and cross-checked the adjacent (c) adaptive-nutrition division points and (f) show/date math — all guarded. Rotated to (d), the least-recent primary: 12-30 (a), 12-29#2 (b), 12-29 (c), 12-28#2 (e), 12-28 (f), 12-27 (d).)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the queue).
+Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean, exit 0)
+- `npm test` → PASS (719 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1` — electron's postinstall binary
+403s from the sandbox proxy; not needed to typecheck/test/build.)
+
+### STEP 2 — Area audited: (d) onboarding + Settings + reset + data lifecycle
+Traced every SCOPE error path through:
+
+- **`electron/ipc/userSanitize.ts`** — `sanitizeUserUpdate` clamps all nine profile
+  numbers at the write seam (meal 1–20, snack 0–20, body-fat 3–60, age 16–80, height
+  100–250, weight 30–300, training_frequency 2–6, exercises_per_session 3–12,
+  sets_per_exercise 2–8), drops `undefined` and non-finite values so a cleared input
+  can't NULL a required column, stringifies JSON/boolean fields, and drops the derived
+  `show_date`/`division`. `sanitizeUserCreate` drops an orphaned division when no
+  `show_date` backs it.
+- **`electron/ipc/userHandlers.ts`** — `user:create` re-clamps meal/snack/body-fat;
+  `user:update` guards the empty-SET-list case; `safeJsonArray`/`parseUser` make every
+  user TEXT cell parse-safe (corrupt cell → `[]`, never a startup-bricking throw);
+  `user:resetAll` snapshots check-in weigh-ins before the cascade delete.
+- **`src/pages/Onboarding/*`** — all 7 steps: Step1 age/height/weight/bf/experience are
+  number inputs with `validateStep` (age 16–80, height 100–250, weight 30–300) gating
+  Continue/Submit; height/weight unit toggles round-trip through `cmToFeetInches` and
+  clamp inches 0–11; Step2 show-date is a `type=date` with `min=today`; Step3
+  training_frequency is a 2–6 range slider (no free numeric input; exercises/sets not
+  set here → default 6/4); Step4 meal/snack are 1–20 / 0–20 steppers. No path reaches
+  `user:create`'s unclamped training fields with an extreme value.
+- **`src/pages/Settings/index.tsx`** — Edit-Profile save clamps happen at `user:update`;
+  Division/Show-Date intentionally not editable here (derived); meal/snack via steppers;
+  reset is double-confirmed. Add-Show requires a date; cancel/delete route through the
+  show handlers.
+- **`electron/ipc/showHandlers.ts`** — `syncPrimaryToNearest` always re-points or nulls
+  `users.show_date`/`division` from the `shows` table; add/update/delete/cancel/setPrimary
+  regenerate the diet only when the PRIMARY context actually moves (no needless churn,
+  no stale macros); `persistProfileShowDate` regex-validates the date.
+- **`src/utils/resetData.ts` + `src/store/userStore.ts`** — `isValidWeighIn` requires a
+  canonical YYYY-MM-DD + finite positive kg; `mergeWeighIns` dedupes by date (daily log
+  wins); `resetLocalData` preserves only weigh-in/water keys; `resetAllData` hard-reloads
+  so planStore/cardioStore/layout singletons can't resurrect deleted data.
+- **`electron/database/db.ts` + `schema.ts`** — migration runner skips (never rethrows)
+  a failed migration so existing data is never wiped; `namedParams` maps undefined→null;
+  v9 table-rebuild preserves all columns.
+
+Cross-checked the adjacent **(c)** division points (`weightTrend`/`weightTrendPct`/
+`weeksBetweenDates` — bodyweight>0 guard, dx≤0 skip, weeks>0 fallback) and **(f)**
+`weeksUntilShow`/`localToday` — all guarded; corrupt show dates are unreachable because
+every writer uses a `type=date` input or a regex-validated path.
+
+### STEP 3 — Fix
+None. No real, reachable defect found; did not modify correct code.
+
+### STEP 4 — Verification (unchanged tree, still PASS)
+- `npx tsc --noEmit` → PASS
+- `npm test` → PASS (719 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2026-12-30 (BUG FOUND + FIXED — area (a) nutrition engine + Diet flows. `buildMeals` floored the per-meal CARB at 0 but left per-meal PROTEIN and FAT unguarded, so a negative macro target produced NEGATIVE per-meal protein/fat and a non-finite (NaN) one produced NaN per-meal macros. Reachable via `plan:applyAIRequest`'s `regenerateDiet` path, which passes stored `diet_plans.protein_g/fat_g` RAW to `buildMealsPublic` (no `sanitizeMacroGrams`, unlike `refineDietWithPrompt`) then SUMS + persists the result — a legacy/hand-edited negative macro persisted a negative top-level goal, a NaN macro bound as NULL and threw the whole AI request. Rotated to (a), least-recent primary (last 2026-12-25 #2).)
 
 ### STEP 0 — Requested changes
