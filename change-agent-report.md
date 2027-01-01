@@ -1,5 +1,53 @@
 # Change Agent Report
 
+## Run: 2027-01-01 #2 (NO BUG FOUND — area (e) widgets (dashboard + Training/Nutrition tabs) + localStorage stores deep-audited end-to-end. Every reachable SCOPE error path is already defended at the correct seam by prior runs. **localStorage seams:** `createLocalStore` rejects valid-JSON-of-wrong-shape at the top level AND runs a per-ENTRY sanitizer (posing/sleep clamp minutes/hours to [1,120]/(0,24] and drop unusable rows, condition/supplement validate object shape + string[] members) so a corrupt/hand-edited array entry can't crash `.date`/`.tags`/`.taken`; `createWidgetStore`/`useWidgets` drop unknown ids + de-dupe so hand-edited layout storage can't make duplicate React keys; `cardioStore.loadInitial`/`sanitizeEntries` coerce+clamp minutes (no string-concat totals), mint ids for legacy rows, persist the cleaned log; `useWaterLog` + `water.ts` (`clampWaterMl`/`clampWaterTargetMl`/`nextWaterMl`) route every load/write/display seam through the shared [0,5000]ml / [1000,5000]ml caps so the Dashboard↔Diet shared `water_ml_<date>` key can't desync or render "1000000.0 L"; `refeed_day`/`cardio_target_min`/`water_target_ml` parsers validate range/enum on read. **Widget math:** every divisor is guarded (RecentCheckins length<2 early-return, Sessions/WeeklyVolume/Scorecard `scheduled>0?…:null`, TodaysMacros/TodaysMeals `target>0?…:0`, PrepPace `currentWeight>0`, Supplement/Sleep avg gated on count); `computeWeeklyWeightRate` floors the span at 1 week + requires 2 finite entries; `weeklyTrainingKcalBurned` skips non-positive/non-finite durations and clamps a left-open session to 240 min; `currentBodyweightKg` falls back past a non-finite check-in weight; orphaned meal_index completions are excluded everywhere via `countLoggedMeals{,InRange,InClosedRange}` and `meals[c.meal_index]?.x ?? 0`. **Crash paths:** `CheckinFeedbackWidget.adjustments.notes.map` is safe because every read seam returns `adjustments` through `parseAdjustments` (guarantees `notes: string[]`); `NextMealWidget`'s `meal.time.split(':')` is safe because `normalizeMeals` regex-validates `time` (→ `12:00` fallback) at every diet read seam; drag-reorder in WidgetZone/TabWidgetZone uses the widget's REAL stored index (not the filtered-visible index) and cancels cleanly on `onDragEnd`; competition log writes filter the same-date entry first (no duplicate same-day). Confirmed empty/first-run, corrupted-storage, extreme-input, double-submit (meal_completions UNIQUE + store de-dupe), and unit-conversion (ml/oz, kg/lb) edges all degrade gracefully. No code changed; no test added (would be inventing a problem). Rotated to (e), the least-recent primary: 01-01 (f), 12-31 (d), 12-30 (a), 12-29#2 (b), 12-29 (c), 12-28#2 (e).)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the queue).
+Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean, exit 0)
+- `npm test` → PASS (719 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Area audited: (e) widgets + localStorage stores
+Traced every SCOPE error path through:
+- **localStorage stores/seams:** `components/widgets/localStore.ts` (`createLocalStore`),
+  `createWidgetStore.ts`, `useWidgets.ts`, `tabWidgets.ts`, `useWaterLog.ts`,
+  `competitionLogs.ts` (posing/sleep/condition/supplement sanitizers + clamps),
+  `store/cardioStore.ts` (`loadInitial`/`sanitizeEntries`/`clampCardioMinutes`),
+  `store/planStore.ts` (meal-completion de-dupe), `utils/water.ts`.
+- **Dashboard widgets:** QuickStats, TodaysMacros, NextMeal, DailyWeighIn, PrepPace,
+  WeeklyScorecard, TodaysSession, CheckinFeedback, TodaysMeals, RecentCheckins,
+  TrainingVolume, MuscleCoverage, Water, Cardio, SessionsWeek, WeeklyVolume, Posing,
+  Supplement, Sleep, Condition; registry + WidgetZone/TabWidgetZone drag-reorder.
+- **Backing read seams:** `nutritionEngine.normalizeMeals` (regex-validated `time`,
+  sanitized macros/foods), `checkinEngine.parseAdjustments` (guaranteed `notes[]`),
+  `mealCompletionHandlers` (UNIQUE(user_id,date,meal_index) + `clearOrphanedMealCompletions`),
+  `utils/mealCompletions.ts`, `utils/weeklyRate.ts`, `utils/trainingBurn.ts`, `utils/units.ts`,
+  `utils/dates.ts` (local-anchored date/week helpers), adherence-streak utils.
+
+**Result:** no real, reachable defect found. Every divisor is guarded; every user-editable
+localStorage surface is shape- and range-sanitized at both load and write seams; every
+widget that reads a DB/engine value reads it through a normalizing seam, so the classic
+crash paths (`.notes.map`, `.time.split`, `.foods.map`, NaN/Infinity widths) are all
+unreachable. No DB↔UI or UI↔UI desync survives (water, cardio, kcal-burn, orphaned
+meal counts all read from a single shared/clamped source).
+
+### STEP 3 — Fix
+None. No real, reachable defect found; did not modify correct code.
+
+### STEP 4 — Verification (unchanged tree, still PASS)
+- `npx tsc --noEmit` → PASS
+- `npm test` → PASS (719 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2027-01-01 (NO BUG FOUND — area (f) shows/competition + date/week logic deep-audited end-to-end. Every reachable SCOPE error path is already defended at the correct seam by prior runs. Backend: `getShowCountdown`/`weeksUntilShow`/`buildPrepTimeline` all anchor to LOCAL midnight vs a noon (`T12:00:00`) show, so the 12h cushion absorbs ±1h DST and no floor() off-by-one appears at any day/week boundary; `getShowCountdown.isPast` (rawDays<0) distinguishes today (totalDays 0) from a passed show, which PeakWeek/QuickStats/Settings/Progress/NavSidebar all gate on consistently; `syncPrimaryToNearest`/`persistProfileShowDate`/`persistProfileDivision`/`setPrimaryShow` keep derived `users.show_date`/`division` in lock-step with the `shows` table on every add/update/delete/cancel/setPrimary, regenerate the diet ONLY when the primary context actually moves (before/after comparison), and route malformed/empty AI dates to a no-op; `localToday` binds the local date into every `show_date >= ?` query so no same-day show is dropped in the evening. Date/week helpers: `weekStartMonday`/`addDays` use calendar-day arithmetic (not n·86400000) so the Progress 8-week window and `buildPrepTimeline`'s startWeek/currentWeek injection stay Monday-aligned and duplicate-free across the cap boundary (cw=24/25); `getNextCheckinDate`/`countMissedBetween`/`addMissedFrom` fall back on a non-finite/≤0 `checkin_interval_days` (no Invalid Date, no ∞ loop); `checkin:submit` always gets today's date from the UI (back-dating goes through `submitMissed`, which renumbers) and `checkin:update` renumbers week_number by (date,id) on a date edit; `countLoggedMeals{,InRange,InClosedRange}`, `weeklySessionProgress`, `computeWeeksTracked`, `computeWeeklyWeightRate` all drop orphaned/non-finite entries and guard their divisors. Confirmed duplicate same-day shows, past-show setPrimary, and far-out (>24wk) shows all degrade gracefully with no crash/desync. Rotated to (f), the least-recent primary: 12-31 (d), 12-30 (a), 12-29#2 (b), 12-29 (c), 12-28#2 (e), 12-28 (f).)
 
 ### STEP 0 — Requested changes
