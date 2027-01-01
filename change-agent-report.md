@@ -1,5 +1,41 @@
 # Change Agent Report
 
+## Run: 2027-01-01 (NO BUG FOUND — area (f) shows/competition + date/week logic deep-audited end-to-end. Every reachable SCOPE error path is already defended at the correct seam by prior runs. Backend: `getShowCountdown`/`weeksUntilShow`/`buildPrepTimeline` all anchor to LOCAL midnight vs a noon (`T12:00:00`) show, so the 12h cushion absorbs ±1h DST and no floor() off-by-one appears at any day/week boundary; `getShowCountdown.isPast` (rawDays<0) distinguishes today (totalDays 0) from a passed show, which PeakWeek/QuickStats/Settings/Progress/NavSidebar all gate on consistently; `syncPrimaryToNearest`/`persistProfileShowDate`/`persistProfileDivision`/`setPrimaryShow` keep derived `users.show_date`/`division` in lock-step with the `shows` table on every add/update/delete/cancel/setPrimary, regenerate the diet ONLY when the primary context actually moves (before/after comparison), and route malformed/empty AI dates to a no-op; `localToday` binds the local date into every `show_date >= ?` query so no same-day show is dropped in the evening. Date/week helpers: `weekStartMonday`/`addDays` use calendar-day arithmetic (not n·86400000) so the Progress 8-week window and `buildPrepTimeline`'s startWeek/currentWeek injection stay Monday-aligned and duplicate-free across the cap boundary (cw=24/25); `getNextCheckinDate`/`countMissedBetween`/`addMissedFrom` fall back on a non-finite/≤0 `checkin_interval_days` (no Invalid Date, no ∞ loop); `checkin:submit` always gets today's date from the UI (back-dating goes through `submitMissed`, which renumbers) and `checkin:update` renumbers week_number by (date,id) on a date edit; `countLoggedMeals{,InRange,InClosedRange}`, `weeklySessionProgress`, `computeWeeksTracked`, `computeWeeklyWeightRate` all drop orphaned/non-finite entries and guard their divisors. Confirmed duplicate same-day shows, past-show setPrimary, and far-out (>24wk) shows all degrade gracefully with no crash/desync. Rotated to (f), the least-recent primary: 12-31 (d), 12-30 (a), 12-29#2 (b), 12-29 (c), 12-28#2 (e), 12-28 (f).)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the queue).
+Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean)
+- `npm test` → PASS (719 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Bug hunt (area (f): shows/competition + date/week logic)
+Read deeply and traced every SCOPE error path in:
+- `src/utils/dates.ts` (`localDateStr`, `parseLocalDate`, `addDays`, `weekStartMonday`, `getShowCountdown`)
+- `electron/services/showDates.ts` (`weeksUntilShow`, `localToday`)
+- `electron/ipc/showHandlers.ts` (`syncPrimaryToNearest`, `persistProfileShowDate`, `persistProfileDivision`, `regenerateDietForGoal`, `transitionTrainingToOffSeason`, `shows:add/update/delete/cancelShow/setPrimary`)
+- `src/data/competitionPrep.ts` (`buildPrepTimeline`, `getWeekGuidance`)
+- `src/components/widgets/PrepPaceWidget.tsx`, `PeakWeekWidget.tsx`, `competitionLogs.ts`, `WeeklyScorecardWidget.tsx`
+- `src/utils/weeksTracked.ts`, `weeklyRate.ts`, `weeklySessionProgress.ts`, `mealCompletions.ts`
+- `src/pages/Progress/index.tsx` (8-week window + countdown/projection), `src/pages/Education/index.tsx` (multi-show bridge blocks), `src/pages/Settings/index.tsx` (My Shows list), `src/components/Layout/NavSidebar.tsx`, `QuickStatsWidget.tsx`
+- `electron/ipc/checkinHandlers.ts` + `electron/services/checkinSchedule.ts` (week_number renumbering, `getNextCheckinDate`, `computeMissedSlots`)
+
+**Result:** no real, reachable defect found. All DST/timezone/week-rollover math is local-anchored; all
+derived show state is rebuilt from the `shows` source of truth; all divisors and corrupt-cell surfaces are
+guarded; duplicate same-day / past / far-out shows degrade gracefully. Also swept the whole `src`+`electron`
+tree for the classic UTC date bugs (`toISOString().slice(0,10)`, `new Date(dateOnlyStr)` without a noon
+anchor) — none present. No code changed; no test added (would be inventing a problem).
+
+### STEP 3–4 — No fix needed; no commit beyond this report
+tsc / tests (719) / build remain green. Working tree clean apart from this report entry.
+
+---
+
 ## Run: 2026-12-31 (NO BUG FOUND — area (d) onboarding + Settings + reset + data lifecycle deep-audited end-to-end. Every reachable SCOPE error path is already defended at the correct seam by prior runs: the `user:update` write seam clamps age/height/weight/training_frequency/exercises_per_session/sets_per_exercise/meal_count/snack_count/body_fat_pct and drops non-finite values (never NULLing a required column); `safeJsonArray` degrades corrupt user TEXT cells to `[]` so startup can't brick; `sanitizeUserCreate` drops an orphaned division (no backing show_date); `syncPrimaryToNearest`/`persistProfileShowDate`/`persistProfileDivision` keep the derived `users.show_date`/`division` in lock-step with the `shows` table on every add/update/delete/cancel/setPrimary; `resetLocalData`/`mergeWeighIns` validate each preserved weigh-in (canonical YYYY-MM-DD + finite positive kg) and `resetAllData` hard-reloads so no singleton store resurrects deleted data; the migration runner isolates a failed migration (never wipes data) and `namedParams` coerces undefined→null. Confirmed every onboarding input is bounded (sliders/steppers/date-min) so no extreme value reaches the create path's unclamped training fields, and cross-checked the adjacent (c) adaptive-nutrition division points and (f) show/date math — all guarded. Rotated to (d), the least-recent primary: 12-30 (a), 12-29#2 (b), 12-29 (c), 12-28#2 (e), 12-28 (f), 12-27 (d).)
 
 ### STEP 0 — Requested changes
