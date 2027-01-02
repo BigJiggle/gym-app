@@ -1,5 +1,62 @@
 # Change Agent Report
 
+## Run: 2027-01-02 (NO BUG FOUND — area (c) check-in + Progress + adaptive nutrition deep-audited end-to-end. Every reachable SCOPE error path is already defended at the correct seam by prior runs. **Adaptive engine (`checkinEngine.ts`):** `parseAdjustments` is the single read seam and guarantees `{calories_delta:finite, cardio_change:string, training_volume_change:string, notes:string[]}` from any '{}' / non-JSON / hand-edited cell, so every `.notes.map` (success screen + CheckinFeedbackWidget) and `.calories_delta` consumer is crash-proof; `clampCheckinWeightKg` bounds the stored/charted/trended weight to 30–300 kg (rejects ≤0/non-finite); `weeksBetweenDates` parses at local noon (DST-immune) and returns null on a non-positive/unparseable span; `weightTrend`/`weightTrendPct` both guard bodyweight>0 & finite, and Theil–Sen skips any pair with dx≤0 so a same-day duplicate weigh-in can't divide-by-zero → Infinity; the first-check-in case (previous=null, <2 priors) yields pctChange 0 and the stalling branch is gated on `(previous||usingTrend)` so no spurious day-1 adjustment; the low-recovery branch retracts a staged −100 stall note (delta→0) so the feedback matches what's actually applied. **`checkinHandlers.ts`:** submit/submitMissed/update all clamp weight at the write seam, reject duplicate same-day rows (DUPLICATE_CHECKIN), renumber week_number by (date,id) on a date edit, scope `previous`/trend window by DATE (`check_in_date < effectiveDate`) not insertion id (so a back-filled retroactive row can't feed a backwards signal), floor the stored `calories_target` coercion (`Number(x)||0` → Math.max 1200) and read `meals` through `normalizeMeals` before scaling (heals a corrupt cell instead of swallowing it and desyncing header↔cards), derive protein/fat from the clamped current weigh-in, and drop check_in_date from the UPDATE set when cleared (NOT NULL preserved). **Progress page:** empty-state gated on `checkinHistory.length===0`; every weight read falls back `?? user.weight_kg`; `currentWeightKg` from a clamped stored row (no /0 in `pctPerWeek`); 8-week window uses calendar-day `addDays`/`weekStartMonday` (DST-aligned) + `countLoggedMealsInClosedRange` (orphan-safe); projection gated on `weeklyRateKg!==null && weeksToShow>0`; show countdown uses canonical `getShowCountdown().weeks` (floor, cross-surface-consistent) while projection math keeps the fractional span; `computeEstimatedBF` clamps output 3–60 and divides by a clamped weightLbs≥66; measurement weekly-rate floored at `weeksBetween>=1`. **Pure utils:** `computeWeeklyWeightRate` (≥1-week span + ≥2 finite entries), `computeWeeksTracked` (min/max span, skips non-finite), `parseTargetWeightKg` (NaN/0/neg → null, no literal "NaN kg"), `computeDietConsistencyStreak` (in-progress week can't zero a real streak), `computeMissedSlots`/`countMissedBetween` (interval≤0/non-finite → 0, no ∞ loop). **Adaptive nutrition backend:** `recalculateMacros` + `applyAIRequest`(refine_diet) floor the calorie divisor, normalize refined meals, recompute+persist plan totals on a meal-count change, and purge orphaned completions. Confirmed first-run, single/duplicate same-day, back-dated/edited, corrupt-target/meals, extreme-weight, and kg/lb-conversion edges all degrade gracefully. No code changed; no test added (would be inventing a problem). Rotated to (c), the least-recent primary: 01-01#2 (e), 01-01 (f), 12-31 (d), 12-30 (a), 12-29#2 (b), 12-29 (c).)
+
+### STEP 0 — Requested changes
+`docs/change-backlog.md` has **zero unchecked (`- [ ]`) items** — all queue items remain
+checked off (the only `- [ ]` tokens are in the format-documentation header, not the queue).
+Proceeded to a bug hunt.
+
+### STEP 1 — Regression guard (all PASS on a clean rebased pull of `master`)
+- `npx tsc --noEmit` → PASS (clean, exit 0)
+- `npm test` → PASS (719 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+(`npm ci` run with `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.)
+
+### STEP 2 — Area audited: (c) check-in + Progress + adaptive nutrition
+Read deeply and traced every SCOPE error path in:
+- `electron/services/checkinEngine.ts` (`parseAdjustments`, `clampCheckinWeightKg`,
+  `weeksBetweenDates`, `weightTrend`, `weightTrendPct` Theil–Sen, `calculateAdjustments`)
+- `electron/ipc/checkinHandlers.ts` (`checkin:submit` / `submitMissed` / `update` /
+  `history` / `latest` / `nextAllowed`, diet recalc + meal scaling on submit)
+- `electron/ipc/progressHandlers.ts`
+- `src/pages/CheckIn/index.tsx` (open form, locked state, edit, missed-slot fill,
+  success-screen Show-Day projection, auto-fill training/diet adherence)
+- `src/pages/Progress/index.tsx` (stats, weight trend + projection, measurement
+  changes, body composition, 8-week diet consistency, wellness trends)
+- `src/components/charts/WeightChart.tsx` (`buildWeightChartData` projection seed)
+- `src/utils/checkinSchedule.ts`, `weeklyRate.ts`, `weeksTracked.ts`,
+  `targetWeight.ts`, `dietConsistencyStreak.ts`, `mealCompletions.ts`
+- adaptive-nutrition backend: `plan:recalculateMacros`, `plan:applyAIRequest`
+  (refine_diet), `nutritionEngine.ts` (`getPhaseAwareDeficit`, `clampWeightKg`,
+  `sanitizeCalorieTarget`, `sanitizeMacroGrams`, `normalizeMeals`, `clampMealCount`)
+
+**Result:** no real, reachable defect found. Every divisor is guarded; every weigh-in
+is clamped at the write seam; every corrupt-cell read that reaches the renderer goes
+through a normalizing seam (`parseAdjustments` / `normalizeMeals`); all date/week math is
+local-noon-anchored and DST-immune; the adaptive engine guards the first-check-in,
+same-day-duplicate, back-dated, and non-finite-bodyweight cases. Three borderline items
+were considered and deliberately NOT "fixed" (would be out-of-scope or inventing a
+problem): (1) the Progress "Weekly Rate" number color reads loss=green for a *bulk* goal
+(cosmetic only; a correct status badge sits beside it; mission excludes cosmetic tweaks);
+(2) `plan:applyAIRequest`/`refineDietWithPrompt` read `currentPlan.meals` via raw
+`JSON.parse` where sibling paths use `normalizeMeals`, but these are awaited main-process
+handlers whose renderer callers wrap them in `try/catch`, so a corrupt cell yields an
+error message, not a white-screen — graceful degradation, not a reachable crash; (3)
+`checkin:update` recomputes feedback notes but (unlike `submit`) doesn't re-apply the
+calorie delta to `diet_plans` — a defensible design choice, not a defect.
+
+### STEP 3 — Fix
+None. No real, reachable defect found; did not modify correct code.
+
+### STEP 4 — Verification (unchanged tree apart from this report, still PASS)
+- `npx tsc --noEmit` → PASS
+- `npm test` → PASS (719 tests, 126 files)
+- `npx electron-vite build` → PASS
+
+---
+
 ## Run: 2027-01-01 #2 (NO BUG FOUND — area (e) widgets (dashboard + Training/Nutrition tabs) + localStorage stores deep-audited end-to-end. Every reachable SCOPE error path is already defended at the correct seam by prior runs. **localStorage seams:** `createLocalStore` rejects valid-JSON-of-wrong-shape at the top level AND runs a per-ENTRY sanitizer (posing/sleep clamp minutes/hours to [1,120]/(0,24] and drop unusable rows, condition/supplement validate object shape + string[] members) so a corrupt/hand-edited array entry can't crash `.date`/`.tags`/`.taken`; `createWidgetStore`/`useWidgets` drop unknown ids + de-dupe so hand-edited layout storage can't make duplicate React keys; `cardioStore.loadInitial`/`sanitizeEntries` coerce+clamp minutes (no string-concat totals), mint ids for legacy rows, persist the cleaned log; `useWaterLog` + `water.ts` (`clampWaterMl`/`clampWaterTargetMl`/`nextWaterMl`) route every load/write/display seam through the shared [0,5000]ml / [1000,5000]ml caps so the Dashboard↔Diet shared `water_ml_<date>` key can't desync or render "1000000.0 L"; `refeed_day`/`cardio_target_min`/`water_target_ml` parsers validate range/enum on read. **Widget math:** every divisor is guarded (RecentCheckins length<2 early-return, Sessions/WeeklyVolume/Scorecard `scheduled>0?…:null`, TodaysMacros/TodaysMeals `target>0?…:0`, PrepPace `currentWeight>0`, Supplement/Sleep avg gated on count); `computeWeeklyWeightRate` floors the span at 1 week + requires 2 finite entries; `weeklyTrainingKcalBurned` skips non-positive/non-finite durations and clamps a left-open session to 240 min; `currentBodyweightKg` falls back past a non-finite check-in weight; orphaned meal_index completions are excluded everywhere via `countLoggedMeals{,InRange,InClosedRange}` and `meals[c.meal_index]?.x ?? 0`. **Crash paths:** `CheckinFeedbackWidget.adjustments.notes.map` is safe because every read seam returns `adjustments` through `parseAdjustments` (guarantees `notes: string[]`); `NextMealWidget`'s `meal.time.split(':')` is safe because `normalizeMeals` regex-validates `time` (→ `12:00` fallback) at every diet read seam; drag-reorder in WidgetZone/TabWidgetZone uses the widget's REAL stored index (not the filtered-visible index) and cancels cleanly on `onDragEnd`; competition log writes filter the same-date entry first (no duplicate same-day). Confirmed empty/first-run, corrupted-storage, extreme-input, double-submit (meal_completions UNIQUE + store de-dupe), and unit-conversion (ml/oz, kg/lb) edges all degrade gracefully. No code changed; no test added (would be inventing a problem). Rotated to (e), the least-recent primary: 01-01 (f), 12-31 (d), 12-30 (a), 12-29#2 (b), 12-29 (c), 12-28#2 (e).)
 
 ### STEP 0 — Requested changes
